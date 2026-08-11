@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>CRYPTFALL - 闇の迷宮</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- ===================== タイトル画面 ===================== -->
+  <section id="screen-title" class="screen active">
+    <div class="title-wrap">
+      <h1 class="game-title">CRYPTFALL</h1>
+      <div class="game-subtitle">闇に沈む地下迷宮、その最奥を目指せ</div>
+      <div class="menu-buttons">
+        <button id="btn-continue" class="btn-main" disabled>続きから</button>
+        <button id="btn-newgame" class="btn-main">新しい冒険を始める</button>
+        <button id="btn-reset" class="btn-sub">セーブデータを消去</button>
+      </div>
+      <div class="title-hint">パーティ4人で拠点とダンジョンを行き来し、装備と加護を集めて更なる深層へ</div>
+    </div>
+  </section>
+
+  <!-- ===================== 拠点画面 ===================== -->
+  <section id="screen-town" class="screen">
+    <header class="town-header">
+      <h2>拠点 - 蝕まれし村</h2>
+      <div class="resources">
+        <span class="res">💰 <b id="res-gold">0</b></span>
+        <span class="res">🔮 <b id="res-soul">0</b></span>
+        <span class="res">⛏ <b id="res-stone">0</b></span>
+        <span class="res">最深: <b id="res-deepest">B1F</b></span>
+      </div>
+    </header>
+    <nav class="town-menu">
+      <button class="town-tab" data-panel="party">パーティ</button>
+      <button class="town-tab" data-panel="shrine">神殿</button>
+      <button class="town-tab" data-panel="forge">鍛冶屋</button>
+      <button class="town-tab" data-panel="inn">宿屋</button>
+      <button class="town-tab" data-panel="shop">道具屋</button>
+      <button class="town-tab" data-panel="storage">倉庫</button>
+    </nav>
+    <div id="town-panel" class="town-panel"></div>
+    <div class="town-depart">
+      <button id="btn-depart" class="btn-main depart">ダンジョンへ出発</button>
+    </div>
+  </section>
+
+  <!-- ===================== ダンジョン画面 ===================== -->
+  <section id="screen-dungeon" class="screen">
+    <div class="dungeon-wrap">
+      <div class="dungeon-viewport">
+        <canvas id="dungeon-canvas" width="640" height="380"></canvas>
+        <canvas id="minimap-canvas" width="128" height="128"></canvas>
+        <div id="dungeon-floor-label" class="dungeon-floor-label">B1F</div>
+        <button id="btn-return-town" class="btn-return-town">町へ戻る</button>
+      </div>
+      <div id="dungeon-party-bar" class="dungeon-party-bar"></div>
+      <div id="dungeon-log" class="dungeon-log"></div>
+      <div class="dungeon-controls">
+        <div class="dpad">
+          <button id="btn-turn-left" class="dbtn">↺</button>
+          <button id="btn-forward" class="dbtn dbtn-fwd">▲</button>
+          <button id="btn-turn-right" class="dbtn">↻</button>
+          <button id="btn-strafe-left" class="dbtn">◀</button>
+          <button id="btn-back" class="dbtn">▼</button>
+          <button id="btn-strafe-right" class="dbtn">▶</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 戦闘画面 ===================== -->
+  <section id="screen-battle" class="screen">
+    <div class="battle-wrap">
+      <div id="battle-enemies" class="battle-enemies"></div>
+      <div id="battle-log" class="battle-log"></div>
+      <div id="battle-party" class="battle-party"></div>
+      <div id="battle-command" class="battle-command"></div>
+    </div>
+  </section>
+
+</div>
+
+<div id="modal-root"></div>
+<div id="toast"></div>
+
+<script src="js/data.js"></script>
+<script src="js/state.js"></script>
+<script src="js/dungeon.js"></script>
+<script src="js/battle.js"></script>
+<script src="js/town.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
