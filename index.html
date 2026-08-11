@@ -29,11 +29,6 @@
     background:#fff; padding:12px; border-radius:12px; display:inline-block; min-height:200px; min-width:200px;
   }
   #qrbox canvas{ display:block; }
-  .urltext{
-    margin-top:14px; font-size:14px; word-break:break-all; color:#cdd6ff;
-    background:rgba(255,255,255,0.06); border-radius:8px; padding:8px 10px;
-  }
-  .hint{ font-size:12px; color:#8892b8; margin-top:10px; line-height:1.6; }
   .status{ font-size:12px; color:#ff9f4a; margin-top:8px; }
   .games{ width:100%; max-width:720px; display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:16px; }
   .card{
@@ -54,11 +49,6 @@
   <div class="panel">
     <h2>📱 QRコードでスマホから接続</h2>
     <div id="qrbox">読み込み中…</div>
-    <div class="urltext" id="urltext">サーバー情報を取得中…</div>
-    <div class="hint">
-      ・PCとスマホが<b>同じWi-Fi</b>に接続されている必要があります<br>
-      ・QRコードが読み取れない場合は上のURLを手入力してください
-    </div>
     <div class="status" id="status"></div>
   </div>
 
@@ -76,7 +66,6 @@
 <script>
 (async function(){
   const qrbox = document.getElementById('qrbox');
-  const urltext = document.getElementById('urltext');
   const statusEl = document.getElementById('status');
   // ローカルサーバー(server.js)経由なら /api/info からLAN上のURLを取得。
   // GitHub Pages等の静的ホスティングでは /api/info が無いので、
@@ -89,7 +78,6 @@
   } catch(e){
     info = { url: window.location.origin + window.location.pathname };
   }
-  urltext.textContent = info.url;
 
   function renderFallback(){
     qrbox.innerHTML = '';
@@ -98,7 +86,7 @@
     p.style.padding = '20px';
     p.style.color = '#333';
     p.style.fontSize = '13px';
-    p.textContent = 'QR描画ライブラリの読み込みに失敗しました(オフライン?)。上のURLを手入力してください。';
+    p.textContent = 'QR描画ライブラリの読み込みに失敗しました(オフライン?)。';
     qrbox.appendChild(p);
   }
 
