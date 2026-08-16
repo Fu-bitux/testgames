@@ -1,0 +1,1205 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>GRAVE KNIGHT - 魔界村風アクション</title>
+<style>
+  html,body{
+    margin:0; padding:0; width:100%; height:100%;
+    background:#000; overflow:hidden;
+    -webkit-user-select:none; user-select:none;
+    touch-action:none;
+    font-family: 'Segoe UI', 'Hiragino Kaku Gothic ProN', sans-serif;
+  }
+  #stage{
+    position:fixed; inset:0;
+    display:flex; flex-direction:column;
+    background:#000;
+  }
+  #wrap{
+    flex:1 1 auto; min-height:0;
+    display:flex; align-items:center; justify-content:center;
+    background:#000;
+  }
+  canvas{
+    background:#04030a;
+    image-rendering: pixelated;
+    box-shadow: 0 0 40px rgba(160,80,255,0.15);
+  }
+  /* スマホ実機ではキャンバスと操作ボタンのエリアを分離し、指でゲーム画面を隠さないようにする。
+     マウス/トラックパッド環境では出さず、キーボード操作のみとする。 */
+  #controls{
+    display:none;
+    flex:0 0 auto;
+    height:clamp(96px,22vh,160px);
+    background:rgba(8,6,16,0.92);
+    border-top:1px solid rgba(180,140,255,0.3);
+    align-items:center; justify-content:space-between;
+    padding:0 18px; touch-action:none;
+  }
+  @media (pointer:coarse){
+    #controls{ display:flex; }
+  }
+  .ctrlGroup{ display:flex; align-items:center; gap:14px; }
+  .ctrlBtn{
+    -webkit-user-select:none; user-select:none; touch-action:none;
+    display:flex; align-items:center; justify-content:center;
+    background:rgba(255,255,255,0.10); color:#fff;
+    border:2px solid rgba(200,170,255,0.4); border-radius:16px;
+    font-weight:bold; font-size:15px; font-family:inherit;
+    -webkit-tap-highlight-color:transparent;
+  }
+  .ctrlBtn.wide{ width:56px; height:56px; font-size:22px; border-radius:14px; }
+  .ctrlBtn.round{ width:64px; height:64px; border-radius:50%; }
+  .ctrlBtn.accent{ background:rgba(255,140,80,0.18); border-color:rgba(255,160,110,0.55); }
+  .ctrlBtn.active{ background:rgba(255,255,255,0.32); transform:scale(0.94); }
+  .ctrlBtn.accent.active{ background:rgba(255,140,80,0.45); }
+  #rotateHint{
+    position:fixed; inset:0; z-index:50;
+    background:rgba(0,0,0,0.92); color:#fff;
+    display:none; align-items:center; justify-content:center;
+    flex-direction:column; text-align:center; gap:10px; padding:20px;
+  }
+  #rotateHint.show{ display:flex; }
+  #rotateHint .icon{ font-size:48px; animation:spin 1.6s ease-in-out infinite; }
+  @keyframes spin{ 0%,100%{transform:rotate(0deg)} 50%{transform:rotate(90deg)} }
+  #fsBtn{
+    position:fixed; top:10px; right:10px; z-index:40;
+    background:rgba(255,255,255,0.08); color:#c9f;
+    border:1px solid rgba(180,140,255,0.4); border-radius:8px;
+    padding:6px 10px; font-size:12px; letter-spacing:.05em;
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="wrap">
+    <canvas id="game" width="960" height="540"></canvas>
+  </div>
+  <div id="controls">
+    <div class="ctrlGroup" id="moveGroup">
+      <button type="button" class="ctrlBtn wide" id="leftBtn" aria-label="left">◀</button>
+      <button type="button" class="ctrlBtn wide" id="rightBtn" aria-label="right">▶</button>
+    </div>
+    <div class="ctrlGroup" id="actionGroup">
+      <button type="button" class="ctrlBtn round" id="jumpBtn" aria-label="jump">JUMP</button>
+      <button type="button" class="ctrlBtn round accent" id="atkBtn" aria-label="attack">ATK</button>
+    </div>
+  </div>
+</div>
+<div id="rotateHint"><div class="icon">📱</div><div>画面を横向きにするとプレイしやすくなります</div></div>
+<button id="fsBtn">全画面</button>
+
+<script>
+(function(){
+"use strict";
+
+/* =========================================================
+   GRAVE KNIGHT - Ghosts'n Goblins-like side scrolling action
+   Single-file HTML5 canvas game. No external dependencies.
+   全3ステージ制。各ステージの終わりに専用デザイン・専用攻撃の
+   ボスが出現する。鎧システム(2回被弾でミス)と落とし穴(即ミス)あり。
+
+   ---- ここにオリジナル画像を追加すると自動で反映されます ----
+   games/makaimura/assets/ フォルダに以下の名前で画像を置いてください
+   (置かない場合は自動生成の図形で代用されます):
+     player_armored.png  自機(鎧あり)
+     player_naked.png    自機(鎧なし)
+     enemy_zombie.png    ゾンビ
+     enemy_knight.png    骸骨騎士
+     enemy_imp.png       小悪魔(飛行)
+     enemy_redarremer.png レッドアリーマー(飛行・上位)
+     enemy_plant.png     食人植物(固定砲台)
+     boss.png            ボス共通(色は自動で変わります)
+     weapon.png          投擲武器共通
+     enemy_bolt.png       敵の弾(炎)
+     item.png            アイテム共通(武器/回復/鎧)
+   ========================================================= */
+
+const LOGICAL_W = 960, LOGICAL_H = 540;
+const GROUND_Y = 460;
+const GRAVITY = 1500;
+const JUMP_VELOCITY = -600;
+const MOVE_SPEED = 210;
+const AIR_CONTROL = 0.75;
+
+const wrapEl = document.getElementById('wrap');
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const rotateHint = document.getElementById('rotateHint');
+const fsBtn = document.getElementById('fsBtn');
+
+// ---------- Asset loading with graceful fallback ----------
+const ASSET_FILES = {
+  player_armored: 'assets/player_armored.png',
+  player_naked: 'assets/player_naked.png',
+  enemy_zombie: 'assets/enemy_zombie.png',
+  enemy_knight: 'assets/enemy_knight.png',
+  enemy_imp: 'assets/enemy_imp.png',
+  enemy_redarremer: 'assets/enemy_redarremer.png',
+  enemy_plant: 'assets/enemy_plant.png',
+  boss: 'assets/boss.png',
+  weapon: 'assets/weapon.png',
+  enemy_bolt: 'assets/enemy_bolt.png',
+  item: 'assets/item.png'
+};
+const images = {};
+function loadAssets(){
+  const keys = Object.keys(ASSET_FILES);
+  return Promise.all(keys.map(k => new Promise(res => {
+    const img = new Image();
+    img.onload = () => { images[k] = img; res(); };
+    img.onerror = () => { images[k] = null; res(); };
+    img.src = ASSET_FILES[k];
+  })));
+}
+function drawSprite(key, x, y, w, h, rot, fallback){
+  const img = images[key];
+  ctx.save();
+  ctx.translate(x, y);
+  if(rot) ctx.rotate(rot);
+  if(img){
+    ctx.drawImage(img, -w/2, -h/2, w, h);
+  } else {
+    fallback(ctx, w, h);
+  }
+  ctx.restore();
+}
+
+// ---------- Input ----------
+// スマホ実機ではキャンバスの下に独立した操作バー(◀/▶/JUMP/ATK)を表示し、
+// 指がゲーム画面にかぶらないようにしている。PC/マウスでは矢印/WASD/スペース/Zキーで操作。
+const input = {
+  keys:{},
+  jumpQueued:false,
+  buttons:{ left:false, right:false, jump:false, attack:false }
+};
+
+function handleTransitionTap(){
+  // タイトル/ゲームオーバー/ステージ演出中は、どのボタンを押しても
+  // キャンバスタップと同じ扱いにする(ゲーム開始/演出スキップ)。
+  if(state === 'title'){ startGame(); return true; }
+  if(state === 'gameover'){ startGame(); return true; }
+  if(state === 'gameclear'){ startGame(); return true; }
+  if(state === 'stageintro'){ stageIntroTimer = 0; return true; }
+  if(state === 'stageclear'){ stageClearTimer = 0; return true; }
+  return false;
+}
+function bindHoldButton(el, onDown, onUp){
+  if(!el) return;
+  el.addEventListener('pointerdown', e=>{
+    e.preventDefault();
+    try{ el.setPointerCapture(e.pointerId); }catch(err){}
+    if(handleTransitionTap()) return;
+    onDown();
+    el.classList.add('active');
+  });
+  el.addEventListener('pointerup', e=>{ onUp(); el.classList.remove('active'); });
+  el.addEventListener('pointercancel', e=>{ onUp(); el.classList.remove('active'); });
+  el.addEventListener('contextmenu', e=> e.preventDefault());
+}
+bindHoldButton(document.getElementById('leftBtn'),
+  ()=>{ input.buttons.left = true; },
+  ()=>{ input.buttons.left = false; });
+bindHoldButton(document.getElementById('rightBtn'),
+  ()=>{ input.buttons.right = true; },
+  ()=>{ input.buttons.right = false; });
+bindHoldButton(document.getElementById('jumpBtn'),
+  ()=>{ input.buttons.jump = true; input.jumpQueued = true; },
+  ()=>{ input.buttons.jump = false; });
+bindHoldButton(document.getElementById('atkBtn'),
+  ()=>{ input.buttons.attack = true; },
+  ()=>{ input.buttons.attack = false; });
+
+canvas.addEventListener('pointerdown', e=>{
+  handleTransitionTap();
+});
+
+window.addEventListener('keydown', e=>{
+  const k = e.key.toLowerCase();
+  input.keys[k] = true;
+  if(['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k)) e.preventDefault();
+  if((state === 'title' || state === 'gameover' || state === 'gameclear') && (k===' '||k==='enter')) startGame();
+  if(state === 'stageintro' && (k===' '||k==='enter')) stageIntroTimer = 0;
+  if(state === 'stageclear' && (k===' '||k==='enter')) stageClearTimer = 0;
+  if(k==='p' && state==='playing') state='paused';
+  else if(k==='p' && state==='paused') state='playing';
+  if((k==='arrowup'||k==='w'||k===' ') && !e.repeat) input.jumpQueued = true;
+});
+window.addEventListener('keyup', e=>{ input.keys[e.key.toLowerCase()] = false; });
+
+fsBtn.addEventListener('click', ()=>{
+  if(document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(()=>{});
+});
+
+// ---------- Resize / letterbox ----------
+function resize(){
+  const targetRatio = LOGICAL_W / LOGICAL_H;
+  // キャンバスは #wrap の実サイズに合わせる(下に操作バーがある分を除いた残り領域)。
+  const w = wrapEl.clientWidth, h = wrapEl.clientHeight;
+  const ratio = w / h;
+  if(ratio > targetRatio){
+    canvas.style.height = h + 'px';
+    canvas.style.width = (h * targetRatio) + 'px';
+  } else {
+    canvas.style.width = w + 'px';
+    canvas.style.height = (w / targetRatio) + 'px';
+  }
+  const sw = window.innerWidth, sh = window.innerHeight;
+  rotateHint.classList.toggle('show', sh > sw && sh < 500 ? false : (sh > sw));
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ---------- Utility ----------
+function rectsOverlap(a,b){
+  return Math.abs(a.x-b.x) < (a.w+b.w)/2 && Math.abs(a.y-b.y) < (a.h+b.h)/2;
+}
+function rand(a,b){ return a + Math.random()*(b-a); }
+function clamp(v,a,b){ return Math.max(a, Math.min(b, v)); }
+
+// ---------- Weapons ----------
+const WEAPON_DEFS = {
+  lance:  { name:'ランス',   speed:560, dmg:1, pierce:true,  cd:0.38, color:'#cfd8ff', arc:false, letter:'L' },
+  dagger: { name:'ダガー',   speed:680, dmg:1, pierce:false, cd:0.22, color:'#ffe066', arc:false, letter:'D' },
+  axe:    { name:'アックス', speed:340, dmg:2, pierce:false, cd:0.55, color:'#ff9f4a', arc:true,  letter:'A' },
+  torch:  { name:'トーチ',   speed:600, dmg:1, pierce:false, cd:0.30, color:'#ff6b3d', arc:false, letter:'T' }
+};
+const WEAPON_TYPES = ['lance','dagger','axe','torch'];
+
+// ---------- Stage definitions ----------
+function buildGroundSolids(length, pits){
+  const solids = [];
+  let cursor = 0;
+  for(const [gx1,gx2] of pits){
+    if(gx1 > cursor) solids.push({x:cursor, y:GROUND_Y, w:gx1-cursor, h:260});
+    cursor = gx2;
+  }
+  if(cursor < length) solids.push({x:cursor, y:GROUND_Y, w:length-cursor, h:260});
+  return solids;
+}
+
+const STAGES = [
+  {
+    name: 'STAGE 1 - 亡者の墓地',
+    tint: 'rgba(60,30,90,0.16)',
+    length: 2500,
+    pits: [[560,650],[1180,1270],[1820,1910]],
+    platforms: [{x:820,y:390,w:150,h:20},{x:1450,y:380,w:160,h:20},{x:2020,y:395,w:150,h:20}],
+    graves: [{x:300,type:'zombie'},{x:760,type:'zombie'},{x:1080,type:'zombie'},{x:1560,type:'zombie'},{x:2100,type:'zombie'}],
+    plants: [{x:960},{x:1700}],
+    flyerSpawns: [{x:500,type:'imp'},{x:1350,type:'imp'},{x:2150,type:'imp'}],
+    items: [{x:900,y:420,type:'dagger'},{x:1450,y:350,type:'heart'}],
+    checkpoints: [80,900,1700],
+    bossArenaStart: 2080,
+    boss: { name:'グレイブロード', hp:45, color:'#5a6b4a', coreColor:'#9dff8a', type:'ground', speed:90, patterns:['slam','spread','summon'] }
+  },
+  {
+    name: 'STAGE 2 - 石塔の廃墟',
+    tint: 'rgba(90,45,20,0.16)',
+    length: 2900,
+    pits: [[500,590],[980,1070],[1500,1590],[2080,2170]],
+    platforms: [{x:760,y:385,w:140,h:20},{x:1300,y:370,w:150,h:20},{x:1750,y:395,w:160,h:20},{x:2300,y:380,w:150,h:20}],
+    graves: [{x:260,type:'zombie'},{x:700,type:'zombie'},{x:1150,type:'zombie'},{x:1650,type:'zombie'},{x:2220,type:'zombie'},{x:2500,type:'zombie'}],
+    plants: [{x:850},{x:1420},{x:2000}],
+    flyerSpawns: [{x:450,type:'imp'},{x:1200,type:'redarremer'},{x:1900,type:'imp'},{x:2450,type:'redarremer'}],
+    items: [{x:820,y:420,type:'axe'},{x:1770,y:365,type:'torch'},{x:2350,y:350,type:'heart'}],
+    checkpoints: [80,1000,2000],
+    bossArenaStart: 2440,
+    boss: { name:'ストーンガーゴイル', hp:70, color:'#8a8a9a', coreColor:'#ffb3ff', type:'fly', speed:150, patterns:['dive','spread','summon'] }
+  },
+  {
+    name: 'STAGE 3 - 魔王の玉座 (最終)',
+    tint: 'rgba(110,10,40,0.18)',
+    length: 3300,
+    pits: [[480,570],[950,1040],[1400,1490],[1900,1990],[2450,2540]],
+    platforms: [{x:700,y:390,w:140,h:20},{x:1200,y:375,w:150,h:20},{x:1650,y:395,w:160,h:20},{x:2150,y:370,w:150,h:20},{x:2650,y:385,w:150,h:20}],
+    graves: [{x:250,type:'zombie'},{x:650,type:'zombie'},{x:1080,type:'zombie'},{x:1520,type:'knight'},{x:2050,type:'zombie'},{x:2500,type:'knight'},{x:2800,type:'zombie'}],
+    plants: [{x:820},{x:1350},{x:1850},{x:2350}],
+    flyerSpawns: [{x:420,type:'imp'},{x:1100,type:'redarremer'},{x:2000,type:'redarremer'},{x:2700,type:'imp'}],
+    items: [{x:1220,y:345,type:'torch'},{x:2170,y:340,type:'armor'},{x:2670,y:355,type:'heart'}],
+    checkpoints: [80,1100,2200],
+    bossArenaStart: 2780,
+    boss: {
+      name:'ネクロデーモン', hp:110, color:'#4a1a5c', coreColor:'#ff2e6e', type:'ground', speed:110,
+      patterns:['slam','spread','charge'],
+      truePatterns:['slam','spread','charge','raincall'], trueThreshold:0.5,
+      trueColor:'#7a0d2e', trueCoreColor:'#ff5c9e'
+    }
+  }
+];
+for(const s of STAGES){ s.solids = buildGroundSolids(s.length, s.pits).concat(s.platforms); }
+
+// ---------- Game state ----------
+let state = 'title'; // title | stageintro | playing | paused | stageclear | gameclear | gameover
+let score = 0;
+let highScore = parseInt(localStorage.getItem('graveknight_hs')||'0', 10);
+let elapsed = 0;
+let scrollX = 0;
+let capsuleCounter = 0;
+let furthestX = 0;
+
+let stage = 0, stageIntroTimer = 0, stageClearTimer = 0;
+let arenaLocked = false, lockedScrollX = 0;
+let bossActive = false, boss = null;
+
+let player, weaponProjectiles, enemyProjectiles, enemies, particles, pickups, floatTexts;
+
+function saveHighScore(){
+  if(score > highScore){ highScore = score; localStorage.setItem('graveknight_hs', String(highScore)); }
+}
+
+function resetGame(){
+  player = {
+    x:80, y:GROUND_Y-25, w:30, h:50,
+    vx:0, vy:0, facing:1, grounded:true,
+    armored:true, invuln:2.0, dead:false,
+    weapon:'lance', throwCooldown:0,
+    lives:3
+  };
+  weaponProjectiles=[]; enemyProjectiles=[]; enemies=[]; particles=[]; pickups=[]; floatTexts=[];
+  score=0; elapsed=0; capsuleCounter=0;
+}
+
+function makeEnemy(type, x, y){
+  const e = { kind:type, x, y:0, w:30, h:44, hp:1, score:100, t:0, fireCd:rand(1,2), facing:-1, state:'active' };
+  if(type==='zombie'){ e.hp=2; e.score=120; e.speed=55; e.w=30; e.h=46; }
+  if(type==='knight'){ e.hp=3; e.score=220; e.speed=70; e.w=32; e.h=48; }
+  if(type==='imp'){ e.hp=1; e.score=90; e.speed=120; e.w=28; e.h=26; e.baseY = y!=null?y:160; e.amp=rand(30,60); e.freq=rand(1.2,2.0); }
+  if(type==='redarremer'){ e.hp=3; e.score=260; e.speed=150; e.w=32; e.h=30; e.baseY = y!=null?y:200; e.dirTimer=rand(0.6,1.2); e.vy=0; }
+  if(type==='plant'){ e.hp=2; e.score=150; e.speed=0; e.stationary=true; e.w=34; e.h=40; }
+  if(type==='imp' || type==='redarremer'){ e.y = e.baseY; }
+  else { e.y = GROUND_Y - e.h/2; }
+  return e;
+}
+
+function beginStage(idx){
+  stage = idx;
+  const cfg = STAGES[idx];
+  for(const g of cfg.graves) g.spawned = false;
+  for(const f of cfg.flyerSpawns) f.spawned = false;
+  enemies = cfg.plants.map(p => makeEnemy('plant', p.x));
+  weaponProjectiles = []; enemyProjectiles = [];
+  pickups = cfg.items.map(it => ({x:it.x, y:it.y, w:22, h:22, t:0, type:it.type}));
+  boss = null; bossActive = false; arenaLocked = false; lockedScrollX = 0;
+  furthestX = 80;
+  player.x = 80; player.y = GROUND_Y - player.h/2;
+  player.vx = 0; player.vy = 0; player.grounded = true;
+  player.armored = true; player.invuln = 2.0; player.dead = false;
+  scrollX = 0;
+  state = 'stageintro'; stageIntroTimer = 2.4;
+}
+
+function startGame(){
+  resetGame();
+  beginStage(0);
+}
+
+function spawnFloatText(x,y,text,color){
+  floatTexts.push({x,y,text,color,life:1.1});
+}
+
+function explode(x,y,color,count){
+  count = count||14;
+  for(let i=0;i<count;i++){
+    const a = rand(0,Math.PI*2), sp = rand(40,220);
+    particles.push({x,y,vx:Math.cos(a)*sp, vy:Math.sin(a)*sp, life:rand(0.3,0.7), color:color||'#ffb347', size:rand(2,5)});
+  }
+}
+
+function spawnPickupAt(x,y,type){ pickups.push({x,y,w:22,h:22,t:0,type}); }
+
+function maybeDropPickup(x,y){
+  capsuleCounter++;
+  if(Math.random()<0.12 || capsuleCounter%10===0){
+    const t = WEAPON_TYPES[Math.floor(Math.random()*WEAPON_TYPES.length)];
+    spawnPickupAt(x,y,t);
+  }
+}
+
+function applyPickup(type){
+  score += 50;
+  if(type==='heart'){
+    player.lives = Math.min(player.lives+1, 9);
+    spawnFloatText(player.x, player.y-30, '1UP', '#ff6b9c');
+  } else if(type==='armor'){
+    player.armored = true;
+    spawnFloatText(player.x, player.y-30, 'ARMOR!', '#cfd8ff');
+  } else {
+    player.weapon = type;
+    spawnFloatText(player.x, player.y-30, WEAPON_DEFS[type].name+'!', '#ffe066');
+  }
+}
+
+function loseLife(fallDeath){
+  player.lives--;
+  explode(player.x, player.y, fallDeath ? '#7fc8ff' : '#ff8080', 26);
+  if(player.lives<=0){ endGame(); return; }
+  respawnAtCheckpoint();
+}
+
+function respawnAtCheckpoint(){
+  const cps = STAGES[stage].checkpoints;
+  let cp = cps[0];
+  for(const c of cps){ if(c<=furthestX) cp=c; }
+  player.x = cp; player.y = GROUND_Y - player.h/2;
+  player.vx = 0; player.vy = 0; player.grounded = true;
+  player.armored = true; player.invuln = 2.2;
+}
+
+function hitPlayer(){
+  if(player.invuln>0 || player.dead) return;
+  if(player.armored){
+    player.armored = false;
+    player.invuln = 1.3;
+    player.vy = -160;
+    player.vx = -player.facing*140;
+    explode(player.x, player.y, '#c0c0c0', 16);
+    spawnFloatText(player.x, player.y-30, 'ARMOR BREAK!', '#ff9f4a');
+  } else {
+    loseLife(false);
+  }
+}
+
+function endGame(){
+  state = 'gameover';
+  saveHighScore();
+}
+
+// ---------- Boss ----------
+function spawnBoss(){
+  const bcfg = STAGES[stage].boss;
+  boss = {
+    x: lockedScrollX + LOGICAL_W - 160,
+    y: bcfg.type==='fly' ? 200 : GROUND_Y-60,
+    w: 110, h: bcfg.type==='fly' ? 90 : 120,
+    hp: bcfg.hp, maxHp: bcfg.hp,
+    type: bcfg.type, speed: bcfg.speed, name: bcfg.name,
+    color: bcfg.color, coreColor: bcfg.coreColor,
+    patterns: bcfg.patterns.slice(), patternIdx:0, actionTimer:1.4, state:'idle', t:0,
+    trueForm:false, trueThreshold: bcfg.trueThreshold||null, truePatterns: bcfg.truePatterns||null,
+    trueColor: bcfg.trueColor, trueCoreColor: bcfg.trueCoreColor,
+    score: 3000 + stage*1000
+  };
+  bossActive = true;
+  spawnFloatText(lockedScrollX+LOGICAL_W/2, 100, 'WARNING: '+bcfg.name, '#ff5c7a');
+}
+
+function performBossPattern(pat, aMin, aMax){
+  if(pat==='slam'){
+    boss.actionTimer = boss.trueForm ? 0.9 : 1.3;
+    enemyProjectiles.push({x:boss.x-24,y:GROUND_Y-10,vx:-230,vy:0,w:26,h:16,dmg:1});
+    enemyProjectiles.push({x:boss.x+24,y:GROUND_Y-10,vx:230,vy:0,w:26,h:16,dmg:1});
+    explode(boss.x, GROUND_Y, '#8a6a4a', 20);
+  } else if(pat==='spread'){
+    boss.actionTimer = boss.trueForm ? 0.85 : 1.35;
+    const n = 5;
+    const baseAng = Math.atan2(player.y-boss.y, player.x-boss.x);
+    for(let i=0;i<n;i++){
+      const ang = baseAng + (i-(n-1)/2)*0.18;
+      enemyProjectiles.push({x:boss.x,y:boss.y,vx:Math.cos(ang)*250,vy:Math.sin(ang)*250,w:12,h:12,dmg:1});
+    }
+  } else if(pat==='summon'){
+    boss.actionTimer = 2.1;
+    enemies.push(makeEnemy('zombie', clamp(boss.x-90,aMin,aMax)));
+    if(boss.trueForm) enemies.push(makeEnemy('zombie', clamp(boss.x+90,aMin,aMax)));
+  } else if(pat==='charge'){
+    boss.actionTimer = 1.7;
+    boss.state = 'charging';
+    boss.chargeDir = Math.sign(player.x-boss.x)||1;
+    boss.chargeTimer = 0.55;
+  } else if(pat==='dive'){
+    boss.actionTimer = 1.5;
+    boss.state = 'diving';
+    boss.diveTargetX = clamp(player.x, aMin, aMax);
+    boss.diveTimer = 0.85;
+  } else if(pat==='raincall'){
+    boss.actionTimer = 1.6;
+    for(let i=0;i<4;i++){
+      const rx = rand(aMin+30, aMax-30);
+      enemyProjectiles.push({x:rx,y:-20,vx:0,vy:250,w:14,h:14,dmg:1});
+    }
+  }
+}
+
+function updateBoss(dt){
+  boss.t += dt;
+  if(boss.trueThreshold && !boss.trueForm && boss.hp <= boss.maxHp*boss.trueThreshold){
+    boss.trueForm = true;
+    boss.patterns = boss.truePatterns || boss.patterns;
+    boss.color = boss.trueColor || boss.color;
+    boss.coreColor = boss.trueCoreColor || boss.coreColor;
+    boss.speed *= 1.25;
+    spawnFloatText(boss.x, boss.y-80, boss.name+' 真の姿!!', '#ff2e6e');
+    explode(boss.x, boss.y, '#ff2e6e', 40);
+  }
+
+  const aMin = lockedScrollX+50, aMax = lockedScrollX+LOGICAL_W-50;
+
+  if(boss.state==='charging'){
+    boss.chargeTimer -= dt;
+    boss.x += boss.chargeDir*boss.speed*3*dt;
+    if(boss.chargeTimer<=0){
+      boss.state = 'idle';
+      // 突進の着地インパクト(ジャンプで回避可能な衝撃波)
+      enemyProjectiles.push({x:boss.x-24,y:GROUND_Y-10,vx:-210,vy:0,w:24,h:16,dmg:1});
+      enemyProjectiles.push({x:boss.x+24,y:GROUND_Y-10,vx:210,vy:0,w:24,h:16,dmg:1});
+      explode(boss.x, GROUND_Y, '#8a1a3a', 18);
+    }
+  } else if(boss.state==='diving'){
+    boss.diveTimer -= dt;
+    const targetY = GROUND_Y-160;
+    boss.y += (targetY-boss.y)*Math.min(1,dt*3);
+    boss.x += Math.sign(boss.diveTargetX-boss.x)*boss.speed*1.6*dt;
+    if(boss.diveTimer<=0){
+      boss.state = 'idle';
+      // 急降下の着弾インパクト(ジャンプで回避可能な弾幕リング)
+      for(let a=0;a<5;a++){
+        const ang = (Math.PI*2/5)*a;
+        enemyProjectiles.push({x:boss.x,y:boss.y,vx:Math.cos(ang)*150,vy:Math.sin(ang)*150,w:10,h:10,dmg:1});
+      }
+      explode(boss.x, boss.y, '#ff5c9e', 18);
+    }
+  } else {
+    if(boss.type==='fly'){
+      boss.y = 200 + Math.sin(boss.t*0.8)*70;
+    }
+    const dir = Math.sign(player.x-boss.x);
+    boss.x += dir*boss.speed*(boss.type==='fly'?0.5:1)*dt;
+  }
+  boss.x = clamp(boss.x, aMin, aMax);
+
+  boss.actionTimer -= dt;
+  if(boss.actionTimer<=0 && boss.state==='idle'){
+    const pat = boss.patterns[boss.patternIdx % boss.patterns.length];
+    boss.patternIdx++;
+    performBossPattern(pat, aMin, aMax);
+  }
+}
+
+// ---------- Update ----------
+function update(dt){
+  elapsed += dt;
+
+  if(state === 'stageintro'){
+    stageIntroTimer -= dt;
+    if(stageIntroTimer<=0) state = 'playing';
+    return;
+  }
+  if(state === 'stageclear'){
+    stageClearTimer -= dt;
+    if(stageClearTimer<=0){
+      const next = stage+1;
+      if(next >= STAGES.length){ state='gameclear'; saveHighScore(); }
+      else beginStage(next);
+    }
+    return;
+  }
+  if(state !== 'playing') return;
+
+  const cfg = STAGES[stage];
+  const kb = input.keys;
+  const attackHeld = !!(kb['z']||kb['x']||kb['control']||input.buttons.attack);
+
+  // 手動移動(左右キー or 操作バーの◀/▶ボタン)
+  let mv = 0;
+  if(kb['arrowleft']||kb['a']||input.buttons.left) mv -= 1;
+  if(kb['arrowright']||kb['d']||input.buttons.right) mv += 1;
+  const spdMul = player.grounded ? 1 : AIR_CONTROL;
+  player.vx = mv*MOVE_SPEED*spdMul;
+  if(mv !== 0) player.facing = mv>0 ? 1 : -1;
+  player.x += player.vx*dt;
+
+  // jump + gravity
+  if(input.jumpQueued){
+    input.jumpQueued = false;
+    if(player.grounded && !player.dead){ player.vy = JUMP_VELOCITY; player.grounded = false; }
+  }
+  player.vy += GRAVITY*dt;
+  const prevFeetY = player.y + player.h/2;
+  player.y += player.vy*dt;
+  const newFeetY = player.y + player.h/2;
+
+  player.grounded = false;
+  for(const s of cfg.solids){
+    if(player.x+player.w/2 > s.x && player.x-player.w/2 < s.x+s.w){
+      if(player.vy>=0 && prevFeetY<=s.y+4 && newFeetY>=s.y){
+        player.y = s.y - player.h/2;
+        player.vy = 0;
+        player.grounded = true;
+      }
+    }
+  }
+  if(!player.grounded && player.y-player.h/2 > LOGICAL_H+60){
+    loseLife(true);
+    if(state!=='playing') return;
+  }
+
+  player.x = clamp(player.x, 24, cfg.length-24);
+  if(player.invuln>0) player.invuln -= dt;
+  furthestX = Math.max(furthestX, player.x);
+
+  // camera + boss arena
+  if(!arenaLocked && player.x >= cfg.bossArenaStart){
+    arenaLocked = true;
+    lockedScrollX = Math.max(0, cfg.length-LOGICAL_W);
+    spawnBoss();
+  }
+  scrollX = arenaLocked ? lockedScrollX : clamp(player.x - LOGICAL_W*0.42, 0, Math.max(0, cfg.length-LOGICAL_W));
+  if(arenaLocked){
+    const aMin = lockedScrollX+50, aMax = lockedScrollX+LOGICAL_W-50;
+    player.x = clamp(player.x, aMin, aMax);
+  }
+
+  // weapon throw
+  player.throwCooldown -= dt;
+  if(attackHeld && player.throwCooldown<=0 && !player.dead){
+    const wd = WEAPON_DEFS[player.weapon];
+    player.throwCooldown = wd.cd;
+    const dir = player.facing;
+    weaponProjectiles.push({
+      x: player.x+dir*22, y: player.y-6,
+      vx: wd.speed*dir, vy: wd.arc ? -260 : 0, grav: wd.arc ? 900 : 0,
+      dmg: wd.dmg, pierce: wd.pierce, type: player.weapon, rot:0
+    });
+  }
+  for(const p of weaponProjectiles){
+    p.x += p.vx*dt;
+    if(p.grav) p.vy += p.grav*dt;
+    p.y += p.vy*dt;
+    p.rot += dt*14;
+  }
+  weaponProjectiles = weaponProjectiles.filter(p => !p._dead && p.x>scrollX-60 && p.x<scrollX+LOGICAL_W+60 && p.y<LOGICAL_H+60);
+
+  // spawn triggers
+  for(const g of cfg.graves){
+    if(!g.spawned && player.x > g.x-260 && g.x < cfg.length){
+      g.spawned = true;
+      const e = makeEnemy(g.type||'zombie', g.x);
+      e.state = 'emerging'; e.emergeTimer = 0.6;
+      enemies.push(e);
+    }
+  }
+  for(const f of cfg.flyerSpawns){
+    if(!f.spawned && scrollX+LOGICAL_W+60 > f.x && f.x > scrollX-120){
+      f.spawned = true;
+      enemies.push(makeEnemy(f.type, f.x, rand(110,260)));
+    }
+  }
+
+  // enemies update
+  function aimedEnemyShot(x,y,spd){
+    const ang = Math.atan2(player.y-y, player.x-x);
+    enemyProjectiles.push({x,y,vx:Math.cos(ang)*spd,vy:Math.sin(ang)*spd,w:12,h:12,dmg:1});
+  }
+  for(const e of enemies){
+    e.t += dt;
+    if(e.state==='emerging'){
+      e.emergeTimer -= dt;
+      if(e.emergeTimer<=0) e.state='active';
+      continue;
+    }
+    if(e.kind==='zombie' || e.kind==='knight'){
+      const dir = Math.sign(player.x-e.x) || e.facing || -1;
+      e.facing = dir;
+      e.x += dir*e.speed*dt;
+    } else if(e.kind==='imp'){
+      e.x -= e.speed*dt;
+      e.y = e.baseY + Math.sin(e.t*e.freq)*e.amp;
+    } else if(e.kind==='redarremer'){
+      e.dirTimer -= dt;
+      if(e.dirTimer<=0){ e.vy = rand(-90,90); e.dirTimer = rand(0.6,1.2); }
+      e.x -= e.speed*dt;
+      e.y = clamp(e.y + e.vy*dt, 80, 340);
+      e.fireCd -= dt;
+      if(e.fireCd<=0){ e.fireCd = rand(1.5,2.3); aimedEnemyShot(e.x,e.y,230); }
+    } else if(e.kind==='plant'){
+      e.fireCd -= dt;
+      if(e.fireCd<=0 && Math.abs(e.x-player.x)<420){ e.fireCd = rand(1.6,2.4); aimedEnemyShot(e.x,e.y,180); }
+    }
+  }
+
+  if(boss) updateBoss(dt);
+
+  for(const b of enemyProjectiles){ b.x += b.vx*dt; b.y += b.vy*dt; }
+  enemyProjectiles = enemyProjectiles.filter(b => !b._dead && b.x>scrollX-80 && b.x<scrollX+LOGICAL_W+80 && b.y>-80 && b.y<LOGICAL_H+80);
+
+  for(const it of pickups){ it.t += dt; }
+
+  for(const p of particles){ p.x+=p.vx*dt; p.y+=p.vy*dt; p.life-=dt; p.vx*=0.96; p.vy*=0.96; }
+  particles = particles.filter(p=>p.life>0);
+  for(const f of floatTexts){ f.y -= 30*dt; f.life -= dt; }
+  floatTexts = floatTexts.filter(f=>f.life>0);
+
+  // collisions: weapon projectiles vs enemies / boss
+  for(const p of weaponProjectiles){
+    if(p._dead) continue;
+    for(const e of enemies){
+      if(e.state==='emerging' || e.hp<=0) continue;
+      if(p._dead && !p.pierce) break;
+      if(rectsOverlap(p,e)){
+        e.hp -= p.dmg;
+        if(!p.pierce) p._dead = true;
+        explode(p.x,p.y,'#ffd23f',5);
+        if(e.hp<=0){
+          score += e.score;
+          explode(e.x,e.y,'#8a2a2a',18);
+          maybeDropPickup(e.x,e.y);
+        }
+      }
+    }
+    if(boss && !p._dead && rectsOverlap(p,boss)){
+      boss.hp -= p.dmg;
+      if(!p.pierce) p._dead = true;
+      explode(p.x,p.y,'#ffd23f',6);
+    }
+  }
+  weaponProjectiles = weaponProjectiles.filter(p=>!p._dead);
+  enemies = enemies.filter(e => e.hp>0 && e.x>scrollX-260 && e.x<scrollX+LOGICAL_W+500);
+
+  if(boss && boss.hp<=0){
+    score += boss.score;
+    explode(boss.x,boss.y,'#ff6b6b',70);
+    enemyProjectiles = []; enemies = [];
+    for(let i=0;i<3;i++) spawnPickupAt(boss.x+rand(-40,40), boss.y+rand(-40,40), 'heart');
+    player.lives = Math.min(player.lives+1, 9);
+    boss = null; bossActive = false;
+    if(stage >= STAGES.length-1){ state='gameclear'; saveHighScore(); }
+    else { state='stageclear'; stageClearTimer = 3.0; }
+    return;
+  }
+
+  // hazards vs player
+  if(player.invuln<=0 && !player.dead){
+    for(const b of enemyProjectiles){
+      if(rectsOverlap(b,player)){ b._dead = true; hitPlayer(); }
+    }
+    for(const e of enemies){
+      if(e.state!=='emerging' && rectsOverlap(e,player)) hitPlayer();
+    }
+    // ボス本体には接触ダメージなし(自動前進オンリーで回避不能になるため)。
+    // ボスの攻撃(弾・衝撃波)のみがダメージ源で、ジャンプで避ける形にしている。
+  }
+  enemyProjectiles = enemyProjectiles.filter(b=>!b._dead);
+
+  // pickups
+  for(const it of pickups){
+    if(!it._dead && rectsOverlap(it, {x:player.x,y:player.y,w:player.w+16,h:player.h+16})){
+      it._dead = true;
+      applyPickup(it.type);
+    }
+  }
+  pickups = pickups.filter(it=>!it._dead);
+}
+
+// ---------- Draw ----------
+function drawParallaxHills(offset, baseY, amp, period, alpha){
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.beginPath();
+  ctx.moveTo(0,LOGICAL_H);
+  for(let x=0;x<=LOGICAL_W;x+=20){
+    const wx = x+offset;
+    const y = baseY - (Math.sin(wx/period)*amp*0.5 + Math.sin(wx/(period*2.3))*amp*0.5 + amp*0.5);
+    ctx.lineTo(x,y);
+  }
+  ctx.lineTo(LOGICAL_W,LOGICAL_H);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+function drawBackground(){
+  const g = ctx.createLinearGradient(0,0,0,LOGICAL_H);
+  g.addColorStop(0,'#0a0616'); g.addColorStop(1,'#1c1030');
+  ctx.fillStyle = g; ctx.fillRect(0,0,LOGICAL_W,LOGICAL_H);
+  ctx.save();
+  ctx.globalAlpha = 0.85;
+  ctx.fillStyle = '#f2f0d8';
+  ctx.beginPath(); ctx.arc(770,95,44,0,Math.PI*2); ctx.fill();
+  ctx.restore();
+  ctx.fillStyle = 'rgba(45,25,55,0.85)';
+  drawParallaxHills(-scrollX*0.25, 350, 55, 260, 0.8);
+  ctx.fillStyle = 'rgba(28,14,38,0.9)';
+  drawParallaxHills(-scrollX*0.5, 395, 45, 200, 0.9);
+}
+
+function drawSolids(cfg){
+  for(const s of cfg.solids){
+    const sx = s.x - scrollX;
+    if(sx+s.w < -20 || sx > LOGICAL_W+20) continue;
+    const drawH = Math.min(s.h, LOGICAL_H - s.y + 4);
+    if(s.h >= 100){
+      ctx.fillStyle = '#241a30';
+      ctx.fillRect(sx, s.y, s.w, drawH);
+      ctx.fillStyle = '#3a2a48';
+      ctx.fillRect(sx, s.y, s.w, 8);
+    } else {
+      ctx.fillStyle = '#4a3a5a';
+      ctx.fillRect(sx, s.y, s.w, s.h);
+      ctx.fillStyle = '#6a5a7a';
+      ctx.fillRect(sx, s.y, s.w, 4);
+    }
+  }
+}
+function drawGraves(cfg){
+  for(const g of cfg.graves){
+    const gx = g.x - scrollX;
+    if(gx < -30 || gx > LOGICAL_W+30) continue;
+    ctx.fillStyle = '#555060';
+    ctx.beginPath();
+    ctx.moveTo(gx-12, GROUND_Y);
+    ctx.lineTo(gx-12, GROUND_Y-24);
+    ctx.arc(gx, GROUND_Y-24, 12, Math.PI, 0);
+    ctx.lineTo(gx+12, GROUND_Y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#332e3d'; ctx.lineWidth=2; ctx.stroke();
+  }
+}
+
+function drawPickup(it){
+  const bob = Math.sin(it.t*4)*4;
+  drawSprite('item', it.x, it.y+bob, it.w, it.h, 0, (c,w,h)=>{
+    const pulse = 0.5+0.5*Math.sin(it.t*6);
+    if(it.type==='heart'){
+      c.save(); c.globalAlpha = 0.35+0.25*pulse;
+      c.fillStyle = '#ff5c8a';
+      c.beginPath(); c.arc(0,0,w*0.9,0,Math.PI*2); c.fill();
+      c.restore();
+      c.fillStyle = '#ff2e6e';
+      c.beginPath();
+      c.moveTo(0,h*0.32);
+      c.bezierCurveTo(-w*0.6,-h*0.15,-w*0.22,-h*0.55,0,-h*0.12);
+      c.bezierCurveTo(w*0.22,-h*0.55,w*0.6,-h*0.15,0,h*0.32);
+      c.fill();
+    } else if(it.type==='armor'){
+      c.save(); c.globalAlpha = 0.35+0.25*pulse;
+      c.fillStyle = '#8fd6ff';
+      c.beginPath(); c.arc(0,0,w*0.9,0,Math.PI*2); c.fill();
+      c.restore();
+      c.fillStyle = '#3a6a99'; c.strokeStyle='#cfeeff'; c.lineWidth=2;
+      c.beginPath();
+      c.moveTo(0,-h*0.5); c.lineTo(w*0.4,-h*0.3); c.lineTo(w*0.4,h*0.1);
+      c.lineTo(0,h*0.5); c.lineTo(-w*0.4,h*0.1); c.lineTo(-w*0.4,-h*0.3);
+      c.closePath(); c.fill(); c.stroke();
+    } else {
+      c.save(); c.globalAlpha = 0.30+0.25*pulse;
+      c.fillStyle = '#39ffb0';
+      c.beginPath(); c.arc(0,0,w*0.95,0,Math.PI*2); c.fill();
+      c.restore();
+      c.fillStyle = '#0d3b2a'; c.strokeStyle='#39ffb0'; c.lineWidth=2.5;
+      c.beginPath(); c.arc(0,0,w/2,0,Math.PI*2); c.fill(); c.stroke();
+      c.fillStyle = '#eafff5';
+      c.font = 'bold 15px sans-serif';
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText((WEAPON_DEFS[it.type]&&WEAPON_DEFS[it.type].letter)||'?', 0, 1);
+      c.textBaseline = 'alphabetic';
+    }
+  });
+}
+
+function drawEnemy(e){
+  const ex = e.x - scrollX;
+  let key='enemy_zombie', fb;
+  const rise = e.state==='emerging' ? clamp(1-e.emergeTimer/0.6,0,1) : 1;
+  const ey = e.y + e.h/2*(1-rise);
+  if(e.kind==='zombie'){
+    key='enemy_zombie';
+    fb=(c,w,h)=>{
+      c.fillStyle='#5a7a5a'; c.strokeStyle='#1c2a1c'; c.lineWidth=1.5;
+      c.fillRect(-w/2,-h*rise/2,w,h*rise); c.strokeRect(-w/2,-h*rise/2,w,h*rise);
+      if(rise>0.5){ c.fillStyle='#ff4d4d'; c.fillRect(-w*0.18,-h*0.28,5,5); c.fillRect(w*0.02,-h*0.28,5,5); }
+    };
+  } else if(e.kind==='knight'){
+    key='enemy_knight';
+    fb=(c,w,h)=>{
+      c.fillStyle='#6a6a7a'; c.strokeStyle='#232330'; c.lineWidth=1.5;
+      c.fillRect(-w/2,-h*rise/2,w,h*rise); c.strokeRect(-w/2,-h*rise/2,w,h*rise);
+      c.fillStyle='#c9a94a'; c.fillRect(-w*0.15,-h*rise*0.45,w*0.3,4);
+    };
+  } else if(e.kind==='imp'){
+    key='enemy_imp';
+    fb=(c,w,h)=>{
+      c.fillStyle='#8a4ad9'; c.strokeStyle='#fff'; c.lineWidth=1.2;
+      c.beginPath(); c.moveTo(-w/2,4); c.lineTo(-w*0.1,-h/2); c.lineTo(w*0.1,-h/2); c.lineTo(w/2,4); c.lineTo(0,h/2); c.closePath();
+      c.fill(); c.stroke();
+      c.fillStyle='#ffe066'; c.fillRect(-4,-6,3,3); c.fillRect(2,-6,3,3);
+    };
+  } else if(e.kind==='redarremer'){
+    key='enemy_redarremer';
+    fb=(c,w,h)=>{
+      c.fillStyle='#ff3b3b'; c.strokeStyle='#fff'; c.lineWidth=1.5;
+      c.beginPath();
+      c.moveTo(-w/2,0); c.lineTo(-w*0.1,-h/2); c.lineTo(w*0.15,-h*0.3); c.lineTo(w/2,0); c.lineTo(w*0.15,h*0.4); c.lineTo(-w*0.1,h*0.2);
+      c.closePath(); c.fill(); c.stroke();
+      c.fillStyle='#fff'; c.fillRect(-2,-h*0.15,4,4);
+    };
+  } else if(e.kind==='plant'){
+    key='enemy_plant';
+    fb=(c,w,h)=>{
+      c.fillStyle='#2f7a3a'; c.strokeStyle='#123a17'; c.lineWidth=1.5;
+      c.beginPath(); c.moveTo(0,h/2); c.lineTo(-w*0.15,-h*0.1); c.lineTo(-w/2,-h*0.1); c.lineTo(-w*0.15,-h*0.35);
+      c.lineTo(0,-h/2); c.lineTo(w*0.15,-h*0.35); c.lineTo(w/2,-h*0.1); c.lineTo(w*0.15,-h*0.1);
+      c.closePath(); c.fill(); c.stroke();
+      c.fillStyle='#ff6b6b'; c.beginPath(); c.arc(0,-h*0.15,4,0,Math.PI*2); c.fill();
+    };
+  }
+  drawSprite(key, ex, ey, e.w, e.h, 0, fb);
+}
+
+function drawBoss(){
+  const bx = boss.x - scrollX;
+  drawSprite('boss', bx, boss.y, boss.w, boss.h, 0, (c,w,h)=>{
+    c.fillStyle = boss.color; c.strokeStyle='#fff'; c.lineWidth=2;
+    c.fillRect(-w/2,-h/2,w,h); c.strokeRect(-w/2,-h/2,w,h);
+    c.fillStyle = boss.coreColor;
+    c.beginPath(); c.arc(0,-h*0.25,22,0,Math.PI*2); c.fill();
+  });
+  ctx.textAlign='center'; ctx.fillStyle='#fff'; ctx.font='bold 14px sans-serif';
+  ctx.fillText(boss.name+(boss.trueForm?' (真の姿)':''), bx, boss.y-boss.h/2-24);
+  ctx.textAlign='left';
+  ctx.fillStyle='rgba(0,0,0,0.5)'; ctx.fillRect(bx-70,boss.y-boss.h/2-18,140,10);
+  ctx.fillStyle='#ff3b5c'; ctx.fillRect(bx-70,boss.y-boss.h/2-18,140*(boss.hp/boss.maxHp),10);
+}
+
+function drawWeaponProjectile(p){
+  const px = p.x - scrollX;
+  const wd = WEAPON_DEFS[p.type];
+  drawSprite('weapon', px, p.y, 16, 8, p.type==='axe' ? p.rot : Math.atan2(p.vy,p.vx), (c,w,h)=>{
+    if(p.type==='dagger'){
+      c.fillStyle = wd.color;
+      c.beginPath(); c.moveTo(-w/2,0); c.lineTo(0,-h/2); c.lineTo(w/2,0); c.lineTo(0,h/2); c.closePath(); c.fill();
+    } else if(p.type==='axe'){
+      c.fillStyle = wd.color; c.strokeStyle='#7a4a1a'; c.lineWidth=1.5;
+      c.fillRect(-w/2,-h/2,w,h); c.strokeRect(-w/2,-h/2,w,h);
+    } else if(p.type==='torch'){
+      c.fillStyle = wd.color;
+      c.beginPath(); c.arc(0,0,h*0.9,0,Math.PI*2); c.fill();
+    } else {
+      c.fillStyle = wd.color;
+      c.fillRect(-w*1.1,-h*0.35,w*2.2,h*0.7);
+    }
+  });
+}
+
+function drawEnemyProjectile(b){
+  const bx = b.x - scrollX;
+  drawSprite('enemy_bolt', bx, b.y, 14, 14, 0, (c,w,h)=>{
+    c.fillStyle='#ff6b3d';
+    c.beginPath(); c.arc(0,0,w/2,0,Math.PI*2); c.fill();
+    c.fillStyle='#ffd23f';
+    c.beginPath(); c.arc(0,0,w*0.28,0,Math.PI*2); c.fill();
+  });
+}
+
+function drawPlayer(){
+  const px = player.x - scrollX;
+  const blink = player.invuln>0 && Math.floor(elapsed*14)%2===0;
+  if(blink) return;
+  const key = player.armored ? 'player_armored' : 'player_naked';
+  drawSprite(key, px, player.y, player.w, player.h, 0, (c,w,h)=>{
+    const dir = player.facing;
+    c.save(); c.scale(dir,1);
+    if(player.armored){
+      c.fillStyle = '#8ea0c8'; c.strokeStyle='#e8eeff'; c.lineWidth=1.5;
+      c.fillRect(-w/2,-h/2+8,w,h-8); c.strokeRect(-w/2,-h/2+8,w,h-8);
+      c.fillStyle = '#c9a94a';
+      c.beginPath(); c.arc(0,-h/2+6,9,0,Math.PI*2); c.fill();
+      c.fillStyle = '#e63c5c';
+      c.fillRect(-2,-h/2-4,4,10);
+    } else {
+      c.fillStyle = '#8fc6ff'; c.strokeStyle='#e8f6ff'; c.lineWidth=1.5;
+      c.fillRect(-w*0.35,-h/2+10,w*0.7,h-10); c.strokeRect(-w*0.35,-h/2+10,w*0.7,h-10);
+      c.fillStyle = '#ffd8b0';
+      c.beginPath(); c.arc(0,-h/2+6,8,0,Math.PI*2); c.fill();
+    }
+    c.restore();
+  });
+}
+
+function drawHUD(){
+  ctx.textAlign='left';
+  ctx.font='bold 20px sans-serif'; ctx.fillStyle='#fff';
+  ctx.fillText('SCORE '+score, 16, 28);
+  ctx.font='14px sans-serif'; ctx.fillStyle='#c9f';
+  ctx.fillText('HIGH '+Math.max(score,highScore), 16, 48);
+
+  ctx.textAlign='center';
+  ctx.font='bold 14px sans-serif'; ctx.fillStyle='#c9f';
+  ctx.fillText('STAGE '+(stage+1)+' / '+STAGES.length, LOGICAL_W/2, 24);
+
+  ctx.textAlign='right';
+  ctx.fillStyle='#fff'; ctx.font='bold 16px sans-serif';
+  ctx.fillText('LIVES', LOGICAL_W-90, 24);
+  for(let i=0;i<player.lives;i++){
+    const bx = LOGICAL_W-24-i*20, by=20;
+    ctx.fillStyle='#8ea0c8';
+    ctx.beginPath(); ctx.arc(bx,by,7,0,Math.PI*2); ctx.fill();
+  }
+  ctx.textAlign='left';
+
+  // weapon + armor indicator (bottom-left)
+  const wd = WEAPON_DEFS[player.weapon];
+  ctx.fillStyle='rgba(0,0,0,0.4)'; ctx.fillRect(12, LOGICAL_H-40, 108, 28);
+  ctx.fillStyle = wd.color; ctx.fillRect(18, LOGICAL_H-34, 16,16);
+  ctx.fillStyle='#fff'; ctx.font='bold 12px sans-serif';
+  ctx.fillText(wd.name, 40, LOGICAL_H-22);
+  ctx.strokeStyle = player.armored ? '#8fd6ff' : 'rgba(255,255,255,0.35)';
+  ctx.lineWidth=2;
+  ctx.beginPath();
+  ctx.moveTo(96, LOGICAL_H-34); ctx.lineTo(104,LOGICAL_H-30); ctx.lineTo(104,LOGICAL_H-22);
+  ctx.lineTo(96,LOGICAL_H-18); ctx.lineTo(88,LOGICAL_H-22); ctx.lineTo(88,LOGICAL_H-30);
+  ctx.closePath();
+  if(player.armored){ ctx.fillStyle='rgba(143,214,255,0.5)'; ctx.fill(); }
+  ctx.stroke();
+}
+
+function drawTitle(){
+  ctx.textAlign='center';
+  ctx.fillStyle='#fff'; ctx.font='bold 52px sans-serif';
+  ctx.fillText('GRAVE KNIGHT', LOGICAL_W/2, LOGICAL_H/2-96);
+  ctx.font='16px sans-serif'; ctx.fillStyle='#c9a4ff';
+  ctx.fillText('魔界村風アクション 全3ステージ', LOGICAL_W/2, LOGICAL_H/2-64);
+  ctx.font='bold 22px sans-serif';
+  ctx.fillStyle = Math.floor(elapsed*2)%2===0 ? '#ffe066' : '#fff';
+  ctx.fillText('タップ / クリック / Enter で開始', LOGICAL_W/2, LOGICAL_H/2-16);
+  ctx.font='14px sans-serif'; ctx.fillStyle='#ccc';
+  ctx.fillText('スマホでは画面下の操作バー(◀▶/JUMP/ATK)で操作、指で画面は隠れません', LOGICAL_W/2, LOGICAL_H/2+16);
+  ctx.fillText('キーボード: 矢印/WASD移動、スペースでジャンプ、Zで攻撃(長押しで連射)', LOGICAL_W/2, LOGICAL_H/2+38);
+  ctx.fillStyle='#ff9f4a';
+  ctx.fillText('鎧が剥がれると弱体化、2回目の被弾でミス。落とし穴も即ミスなので注意!', LOGICAL_W/2, LOGICAL_H/2+64);
+  ctx.fillStyle='#ccc';
+  ctx.fillText('アイテムで武器チェンジ (ランス/ダガー/アックス/トーチ)、各ステージ末尾に専用ボス!', LOGICAL_W/2, LOGICAL_H/2+86);
+  ctx.fillText('HIGH SCORE '+highScore, LOGICAL_W/2, LOGICAL_H/2+114);
+  ctx.textAlign='left';
+}
+
+function drawPaused(){
+  ctx.fillStyle='rgba(0,0,0,0.5)'; ctx.fillRect(0,0,LOGICAL_W,LOGICAL_H);
+  ctx.textAlign='center'; ctx.fillStyle='#fff'; ctx.font='bold 36px sans-serif';
+  ctx.fillText('PAUSED', LOGICAL_W/2, LOGICAL_H/2);
+  ctx.font='16px sans-serif';
+  ctx.fillText('P キーで再開', LOGICAL_W/2, LOGICAL_H/2+34);
+  ctx.textAlign='left';
+}
+
+function drawStageIntro(){
+  const cfg = STAGES[stage];
+  const total = 2.4;
+  const t = total - stageIntroTimer;
+  let alpha;
+  if(t<0.3) alpha = t/0.3;
+  else if(t>total-0.5) alpha = (total-t)/0.5;
+  else alpha = 1;
+  alpha = clamp(alpha,0,1);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle='rgba(0,0,0,0.45)';
+  ctx.fillRect(0, LOGICAL_H/2-70, LOGICAL_W, 140);
+  ctx.textAlign='center';
+  ctx.fillStyle='#fff'; ctx.font='bold 34px sans-serif';
+  ctx.fillText(cfg.name, LOGICAL_W/2, LOGICAL_H/2-6);
+  ctx.font='16px sans-serif'; ctx.fillStyle='#ffcf5c';
+  ctx.fillText('BOSS: '+cfg.boss.name, LOGICAL_W/2, LOGICAL_H/2+30);
+  ctx.textAlign='left';
+  ctx.restore();
+}
+
+function drawStageClear(){
+  ctx.fillStyle='rgba(0,0,10,0.5)'; ctx.fillRect(0,0,LOGICAL_W,LOGICAL_H);
+  ctx.textAlign='center';
+  ctx.fillStyle='#8effc1'; ctx.font='bold 44px sans-serif';
+  ctx.fillText('STAGE CLEAR!', LOGICAL_W/2, LOGICAL_H/2-20);
+  ctx.fillStyle='#fff'; ctx.font='bold 20px sans-serif';
+  ctx.fillText('SCORE '+score, LOGICAL_W/2, LOGICAL_H/2+20);
+  ctx.textAlign='left';
+}
+
+function drawGameClear(){
+  ctx.fillStyle='rgba(10,0,20,0.65)'; ctx.fillRect(0,0,LOGICAL_W,LOGICAL_H);
+  ctx.textAlign='center';
+  ctx.fillStyle='#ffe066'; ctx.font='bold 44px sans-serif';
+  ctx.fillText('GAME CLEAR!!', LOGICAL_W/2, LOGICAL_H/2-40);
+  ctx.fillStyle='#fff'; ctx.font='bold 22px sans-serif';
+  ctx.fillText('SCORE '+score+'   HIGH '+highScore, LOGICAL_W/2, LOGICAL_H/2+6);
+  ctx.font='16px sans-serif'; ctx.fillStyle='#c9a4ff';
+  ctx.fillText('魔界に平和が戻った…おめでとう!', LOGICAL_W/2, LOGICAL_H/2+40);
+  ctx.fillText('タップ / クリック / Enter でリスタート', LOGICAL_W/2, LOGICAL_H/2+70);
+  ctx.textAlign='left';
+}
+
+function drawGameOver(){
+  ctx.fillStyle='rgba(0,0,0,0.6)'; ctx.fillRect(0,0,LOGICAL_W,LOGICAL_H);
+  ctx.textAlign='center';
+  ctx.fillStyle='#ff5c7a'; ctx.font='bold 48px sans-serif';
+  ctx.fillText('GAME OVER', LOGICAL_W/2, LOGICAL_H/2-30);
+  ctx.fillStyle='#fff'; ctx.font='bold 22px sans-serif';
+  ctx.fillText('SCORE '+score+'   HIGH '+highScore, LOGICAL_W/2, LOGICAL_H/2+14);
+  ctx.font='16px sans-serif'; ctx.fillStyle='#ffe066';
+  ctx.fillText('タップ / クリック / Enter でリスタート', LOGICAL_W/2, LOGICAL_H/2+50);
+  ctx.textAlign='left';
+}
+
+function draw(){
+  ctx.clearRect(0,0,LOGICAL_W,LOGICAL_H);
+  drawBackground();
+
+  if(state==='title'){ drawTitle(); return; }
+
+  const cfg = STAGES[stage];
+  ctx.fillStyle = cfg.tint;
+  ctx.fillRect(0,0,LOGICAL_W,LOGICAL_H);
+
+  drawSolids(cfg);
+  drawGraves(cfg);
+
+  for(const it of pickups) drawPickup(it);
+  for(const e of enemies) drawEnemy(e);
+  if(boss) drawBoss();
+  for(const p of weaponProjectiles) drawWeaponProjectile(p);
+  for(const b of enemyProjectiles) drawEnemyProjectile(b);
+
+  if(['playing','paused','stageintro','stageclear','gameclear'].includes(state)) drawPlayer();
+
+  for(const p of particles){
+    ctx.globalAlpha = clamp(p.life/0.6,0,1);
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x-scrollX-p.size/2, p.y-p.size/2, p.size, p.size);
+  }
+  ctx.globalAlpha = 1;
+
+  for(const f of floatTexts){
+    ctx.globalAlpha = clamp(f.life,0,1);
+    ctx.fillStyle = f.color; ctx.font='bold 16px sans-serif'; ctx.textAlign='center';
+    ctx.fillText(f.text, f.x-scrollX, f.y);
+  }
+  ctx.globalAlpha = 1; ctx.textAlign='left';
+
+  drawHUD();
+  if(state==='paused') drawPaused();
+  if(state==='stageintro') drawStageIntro();
+  if(state==='stageclear') drawStageClear();
+  if(state==='gameclear') drawGameClear();
+  if(state==='gameover') drawGameOver();
+}
+
+// ---------- Main loop ----------
+let last = performance.now();
+function loop(now){
+  const dt = Math.min(0.033, (now-last)/1000);
+  last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+loadAssets().then(()=>{
+  requestAnimationFrame((t)=>{ last=t; requestAnimationFrame(loop); });
+});
+
+})();
+</script>
+</body>
+</html>
