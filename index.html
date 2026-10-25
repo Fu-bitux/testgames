@@ -56,7 +56,7 @@
     <a class="card" href="games/gradius/">
       <div class="tag">SHOOTING</div>
       <h3>STAR RAIDER</h3>
-      <p>グラディウス風横スクロールシューティング。カプセルを集めて自機を強化しよう。</p>
+      <p>グラディウス風横スクロールシューティング。カプセルを集めて自機を強化しよう。2コース収録(銀河遠征 / 惑星めぐり)。</p>
     </a>
     <a class="card" href="games/makaimura/">
       <div class="tag">ACTION</div>
@@ -80,13 +80,18 @@
   // ローカルサーバー(server.js)経由なら /api/info からLAN上のURLを取得。
   // GitHub Pages等の静的ホスティングでは /api/info が無いので、
   // その場合は現在表示中のページのURLをそのまま使う(公開URLなのでそれで正しい)。
-  let info;
-  try{
-    const res = await fetch('/api/info');
-    if(!res.ok) throw new Error('no api');
-    info = await res.json();
-  } catch(e){
-    info = { url: window.location.origin + window.location.pathname };
+  // セキュリティ: GitHub Pages では /api/info がこのリポジトリの外(ドメイン直下)を指すので問い合わせない。
+  // また返ってきたURLは http/https のものだけ使い、それ以外はQRにしない。
+  const pageUrl = window.location.origin + window.location.pathname;
+  let info = { url: pageUrl };
+  if(!/\.github\.io$/i.test(window.location.hostname)){
+    try{
+      const res = await fetch('/api/info');
+      if(!res.ok) throw new Error('no api');
+      const data = await res.json();
+      const u = new URL(String(data && data.url));
+      if(u.protocol === 'http:' || u.protocol === 'https:') info = { url: u.href };
+    } catch(e){}
   }
 
   function renderFallback(){

@@ -5,6 +5,13 @@
   enemy_drone.png      雑魚敵1       推奨サイズ目安: 48x40
   enemy_zigzag.png     雑魚敵2       推奨サイズ目安: 48x40
   enemy_turret.png     固定砲台敵    推奨サイズ目安: 48x40
+  enemy_dasher.png     突進敵(ステージ4) 推奨サイズ目安: 36x30
+  --- COURSE B (惑星めぐり) ---
+  enemy_splitter.png   分裂敵(氷)      推奨サイズ目安: 34x34
+  enemy_shard.png      分裂した破片    推奨サイズ目安: 18x16
+  enemy_meteor.png     隕石(火山)      推奨サイズ目安: 38x38
+  enemy_bomber.png     爆撃機(火山)    推奨サイズ目安: 36x30
+  enemy_blinker.png    ワープ敵(電脳)  推奨サイズ目安: 36x30
   boss.png             ボス          推奨サイズ目安: 160x150
   bullet_player.png    自機弾        推奨サイズ目安: 24x10
   bullet_enemy.png     敵弾          推奨サイズ目安: 16x16
