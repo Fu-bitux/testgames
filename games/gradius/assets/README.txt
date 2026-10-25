@@ -12,7 +12,10 @@
   enemy_meteor.png     隕石(火山)      推奨サイズ目安: 38x38
   enemy_bomber.png     爆撃機(火山)    推奨サイズ目安: 36x30
   enemy_blinker.png    ワープ敵(電脳)  推奨サイズ目安: 36x30
-  boss.png             ボス          推奨サイズ目安: 160x150
+  boss.png             ボス(共通・ボス別画像が無いとき用) 推奨サイズ目安: 160x150
+  boss_a1.png ～ boss_a4.png   COURSE A 各ステージのボス
+  boss_b1.png ～ boss_b3.png   COURSE B 各ステージのボス
+  ※ 敵・ボスの画像は「頭が左」向き。縦横比はそのまま表示されます
   bullet_player.png    自機弾        推奨サイズ目安: 24x10
   bullet_enemy.png     敵弾          推奨サイズ目安: 16x16
   option.png           オプション(分身) 推奨サイズ目安: 32x32

@@ -94,6 +94,9 @@ const ASSET_FILES = {
   enemy_bomber: 'assets/enemy_bomber.png',
   enemy_blinker: 'assets/enemy_blinker.png',
   boss: 'assets/boss.png',
+  // ボスごとの画像(無い場合は boss.png → 図形 の順で代用)
+  boss_a1: 'assets/boss_a1.png', boss_a2: 'assets/boss_a2.png', boss_a3: 'assets/boss_a3.png', boss_a4: 'assets/boss_a4.png',
+  boss_b1: 'assets/boss_b1.png', boss_b2: 'assets/boss_b2.png', boss_b3: 'assets/boss_b3.png',
   bullet_player: 'assets/bullet_player.png',
   bullet_enemy: 'assets/bullet_enemy.png',
   option: 'assets/option.png',
@@ -135,6 +138,7 @@ const input = {
   curX:0, curY:0,         // 現在のハンドル表示位置(アンカーからJOY_RADIUS以内にクランプ)
   dx:0, dy:0,             // 正規化された移動方向
   intensity:0,            // 0〜1 (アンカーからの距離の割合)
+  pointerId:null,         // スティック操作中の指。2本目の指でボタンを押してもスティックはずれない
   keys:{}
 };
 function toLogical(clientX, clientY){
@@ -144,6 +148,20 @@ function toLogical(clientX, clientY){
     y: (clientY - r.top) / r.height * LOGICAL_H
   };
 }
+
+// ---------- 画面上のボタン (論理座標) ----------
+const UI = {
+  pause:  { x: LOGICAL_W-34, y: 88, r: 22 },                  // 一時停止 (丸)。右上の「全画面」ボタンと重ならない位置
+  bomb:   { x: LOGICAL_W-74, y: LOGICAL_H-78, r: 48 },         // ボム (丸)
+  gauge:  { x: 204, y: LOGICAL_H-38, w: 552, h: 28 },          // パワーアップゲージ (タップで決定)
+  spd:    { x: 16, y: LOGICAL_H-38, w: 92, h: 28 },            // スピードダウン
+  pTitle: { x: LOGICAL_W/2-110, y: LOGICAL_H/2+60, w: 220, h: 44 } // 一時停止中の「タイトルへ」
+};
+function inCircle(p, c, pad){ return Math.hypot(p.x-c.x, p.y-c.y) <= c.r + (pad||0); }
+function inRect(p, r, pad){ pad = pad||0; return p.x>=r.x-pad && p.x<=r.x+r.w+pad && p.y>=r.y-pad && p.y<=r.y+r.h+pad; }
+
+function pauseGame(){ if(state==='playing'){ state='paused'; releasePointer(); } }
+
 canvas.addEventListener('pointerdown', e=>{
   const p = toLogical(e.clientX, e.clientY);
   if(state === 'title'){
@@ -157,13 +175,26 @@ canvas.addEventListener('pointerdown', e=>{
   if(state === 'gameover' || state === 'gameclear'){ state = 'title'; titleSel = course; return; }
   if(state === 'stageintro'){ stageIntroTimer = 0; return; }
   if(state === 'stageclear'){ stageClearTimer = 0; return; }
+  if(state === 'paused'){
+    if(inRect(p, UI.pTitle)){ state = 'title'; titleSel = course; return; }
+    state = 'playing'; // それ以外の場所をタップで再開
+    return;
+  }
+  if(state === 'playing'){
+    if(inCircle(p, UI.pause, 10)){ pauseGame(); return; }
+    if(inCircle(p, UI.bomb, 6)){ useBomb(); return; }
+    if(inRect(p, UI.gauge, 6)){ activatePower(); return; }
+    if(inRect(p, UI.spd, 6)){ speedDown(); return; }
+  }
+  if(input.down) return; // すでに別の指でスティック操作中
   input.down = true;
+  input.pointerId = e.pointerId;
   input.anchorX = p.x; input.anchorY = p.y;
   input.curX = p.x; input.curY = p.y;
   input.dx = 0; input.dy = 0; input.intensity = 0;
 });
 window.addEventListener('pointermove', e=>{
-  if(!input.down) return;
+  if(!input.down || e.pointerId !== input.pointerId) return;
   const p = toLogical(e.clientX, e.clientY);
   const rawDx = p.x - input.anchorX, rawDy = p.y - input.anchorY;
   const dist = Math.hypot(rawDx, rawDy);
@@ -175,9 +206,12 @@ window.addEventListener('pointermove', e=>{
   input.dx = nx; input.dy = ny;
   input.intensity = clampedDist / JOY_RADIUS;
 });
-function releasePointer(){ input.down = false; input.intensity = 0; }
-window.addEventListener('pointerup', releasePointer);
-window.addEventListener('pointercancel', releasePointer);
+function releasePointer(){ input.down = false; input.intensity = 0; input.pointerId = null; }
+function onPointerEnd(e){ if(e.pointerId === input.pointerId) releasePointer(); }
+window.addEventListener('pointerup', onPointerEnd);
+window.addEventListener('pointercancel', onPointerEnd);
+// アプリ切り替えや画面ロックで裏に回ったら自動で一時停止
+document.addEventListener('visibilitychange', ()=>{ if(document.hidden) pauseGame(); });
 window.addEventListener('keydown', e=>{
   input.keys[e.key.toLowerCase()] = true;
   if(['arrowup','arrowdown','arrowleft','arrowright',' '].includes(e.key.toLowerCase())) e.preventDefault();
@@ -191,8 +225,17 @@ window.addEventListener('keydown', e=>{
   if((state === 'gameover' || state === 'gameclear') && (e.key===' '||e.key==='Enter')){ state = 'title'; titleSel = course; return; }
   if(state === 'stageintro' && (e.key===' '||e.key==='Enter')) stageIntroTimer = 0;
   if(state === 'stageclear' && (e.key===' '||e.key==='Enter')) stageClearTimer = 0;
-  if(e.key.toLowerCase()==='p' && state==='playing') state='paused';
-  else if(e.key.toLowerCase()==='p' && state==='paused') state='playing';
+  if(k==='p' || k==='escape'){
+    if(state==='playing') pauseGame();
+    else if(state==='paused') state='playing';
+    return;
+  }
+  if(state==='paused' && k==='t'){ state='title'; titleSel=course; return; }
+  if(state==='playing' && !e.repeat){
+    if(k==='z' || k==='j') activatePower();
+    else if(k==='x' || k==='k') useBomb();
+    else if(k==='c') speedDown();
+  }
 });
 window.addEventListener('keyup', e=>{ input.keys[e.key.toLowerCase()] = false; });
 
@@ -247,7 +290,19 @@ let elapsed = 0;
 let stars = [];
 for(let i=0;i<90;i++) stars.push({x:rand(0,LOGICAL_W), y:rand(0,LOGICAL_H), s:rand(0.5,2.5), sp:rand(40,180)});
 
-const UPGRADE_QUEUE = ['speed','missile','double','speed','laser','option','shield','option','speed'];
+// ---------- パワーアップゲージ (グラディウス式) ----------
+// カプセルを取るとカーソルが1つ進み、好きなタイミングで決定(Zキー / ゲージをタップ)するとその強化が付く。
+const POWER_SLOTS = [
+  { id:'speed',   label:'SPEED'   },
+  { id:'missile', label:'MISSILE' },
+  { id:'double',  label:'DOUBLE'  },
+  { id:'laser',   label:'LASER'   },
+  { id:'option',  label:'OPTION'  },
+  { id:'shield',  label:'SHIELD'  }
+];
+const BASE_SPEED = 260, SPEED_STEP = 65, MAX_SPEED_LEVEL = 5;
+const MAX_BOMBS = 5, START_BOMBS = 3;
+const EXTEND_EVERY = 25000; // この点数ごとに残機+1
 
 // ---------- Stage definitions ----------
 // duration: そのステージで雑魚と戦う時間(秒)。経過するとボスが出現する。
@@ -264,7 +319,7 @@ const STAGES_A = [
     bulletSpeedMul: 0.75,
     fireCdMul: 1.3,
     turretBurst: 1,
-    boss: { name:'アイスセンチネル', hp:55, color:'#2a9ad9', coreColor:'#9de8ff', fireCd:0.8, phases:[0,1], speedMul:0.85 }
+    boss: { img:'boss_a1', name:'アイスセンチネル', hp:55, color:'#2a9ad9', coreColor:'#9de8ff', fireCd:0.8, phases:[0,1], speedMul:0.85 }
   },
   {
     name: 'STAGE 2 - デブリベルト',
@@ -276,7 +331,7 @@ const STAGES_A = [
     bulletSpeedMul: 0.95,
     fireCdMul: 1.05,
     turretBurst: 3,
-    boss: { name:'エンバーレイス', hp:90, color:'#d9662a', coreColor:'#ffcf8a', fireCd:0.6, phases:[0,1,2], speedMul:1.0 }
+    boss: { img:'boss_a2', name:'エンバーレイス', hp:90, color:'#d9662a', coreColor:'#ffcf8a', fireCd:0.6, phases:[0,1,2], speedMul:1.0 }
   },
   {
     name: 'STAGE 3 - コア防衛圏',
@@ -288,7 +343,7 @@ const STAGES_A = [
     bulletSpeedMul: 1.1,
     fireCdMul: 0.9,
     turretBurst: 3,
-    boss: { name:'コアオーバーロード', hp:150, color:'#7a1a5c', coreColor:'#ff5c9e', fireCd:0.45, phases:[0,1,2,3], speedMul:1.15 }
+    boss: { img:'boss_a3', name:'コアオーバーロード', hp:150, color:'#7a1a5c', coreColor:'#ff5c9e', fireCd:0.45, phases:[0,1,2,3], speedMul:1.15 }
   },
   {
     // 新ステージ: 一度止まって狙いを定めてから突進してくる「ダッシャー」が登場する。
@@ -301,7 +356,7 @@ const STAGES_A = [
     bulletSpeedMul: 1.15,
     fireCdMul: 0.85,
     turretBurst: 3,
-    boss: { name:'ヴォイドエンペラー', hp:200, color:'#1a6b6b', coreColor:'#7affea', fireCd:0.5, phases:[0,4,2,5,1,4], speedMul:1.2 }
+    boss: { img:'boss_a4', name:'ヴォイドエンペラー', hp:200, color:'#1a6b6b', coreColor:'#7affea', fireCd:0.5, phases:[0,4,2,5,1,4], speedMul:1.2 }
   }
 ];
 
@@ -325,7 +380,7 @@ const STAGES_B = [
     bulletSpeedMul: 0.8,
     fireCdMul: 1.25,
     turretBurst: 1,
-    boss: { name:'グレイシャルクラウン', hp:70, color:'#3d7fb0', coreColor:'#e6f8ff', fireCd:0.75, phases:[0,6,1,6], speedMul:0.9 }
+    boss: { img:'boss_b1', name:'グレイシャルクラウン', hp:70, color:'#3d7fb0', coreColor:'#e6f8ff', fireCd:0.75, phases:[0,6,1,6], speedMul:0.9 }
   },
   {
     name: 'STAGE 2 - マグマ海溝ヴォルカ',
@@ -337,7 +392,7 @@ const STAGES_B = [
     bulletSpeedMul: 0.95,
     fireCdMul: 1.05,
     turretBurst: 3,
-    boss: { name:'ヴォルカノドラゴ', hp:110, color:'#8a2a10', coreColor:'#ffd23f', fireCd:0.6, phases:[0,7,2,7], speedMul:1.0 }
+    boss: { img:'boss_b2', name:'ヴォルカノドラゴ', hp:110, color:'#8a2a10', coreColor:'#ffd23f', fireCd:0.6, phases:[0,7,2,7], speedMul:1.0 }
   },
   {
     name: 'STAGE 3 - 電脳都市ネオサイファー',
@@ -349,7 +404,7 @@ const STAGES_B = [
     bulletSpeedMul: 1.1,
     fireCdMul: 0.9,
     turretBurst: 3,
-    boss: { name:'マザーコア・ゼロ', hp:160, color:'#0f4a3a', coreColor:'#5cffb0', fireCd:0.5, phases:[1,8,6,4,8,2], speedMul:1.15 }
+    boss: { img:'boss_b3', name:'マザーコア・ゼロ', hp:160, color:'#0f4a3a', coreColor:'#5cffb0', fireCd:0.5, phases:[1,8,6,4,8,2], speedMul:1.15 }
   }
 ];
 
@@ -375,16 +430,21 @@ let stageIntroTimer = 0, stageClearTimer = 0;
 function resetGame(){
   player = {
     x: 130, y: LOGICAL_H/2, w: 46, h: 28,
-    speed: 260, lives: 3, invuln: 2.0,
+    speed: BASE_SPEED, speedLevel: 0, lives: 3, invuln: 2.0,
     weaponType: 'normal', missile: false,
     optionsCount: 0, shieldHP: 0,
     fireCooldown: 0, missileCooldown: 0,
-    upgradeIndex: 0
+    gauge: -1,            // パワーアップゲージのカーソル位置 (-1 = 空)
+    bombs: START_BOMBS
   };
   bullets = []; enemyBullets = []; enemies = []; particles = []; powerups = []; options = [];
-  trail = [];
+  trail = []; spawnQueue = [];
   score = 0; elapsed = 0; capsuleCounter = 0;
+  nextExtend = EXTEND_EVERY;
+  bombFlash = 0;
 }
+let nextExtend = EXTEND_EVERY;
+let bombFlash = 0; // ボムの演出の残り時間
 
 function beginStage(idx){
   stage = idx;
@@ -405,18 +465,98 @@ function startGame(courseIdx){
   beginStage(0);
 }
 
-function applyUpgrade(){
-  const type = UPGRADE_QUEUE[Math.min(player.upgradeIndex, UPGRADE_QUEUE.length-1)];
-  if(player.upgradeIndex < UPGRADE_QUEUE.length) player.upgradeIndex++;
-  switch(type){
-    case 'speed': player.speed += 65; break;
-    case 'missile': player.missile = true; break;
-    case 'double': if(player.weaponType==='normal') player.weaponType='double'; else score += 500; break;
-    case 'laser': player.weaponType='laser'; break;
-    case 'option': if(player.optionsCount<2) player.optionsCount++; else score+=500; break;
-    case 'shield': player.shieldHP = 2; break;
+function setSpeedLevel(lv){
+  player.speedLevel = clamp(lv, 0, MAX_SPEED_LEVEL);
+  player.speed = BASE_SPEED + SPEED_STEP*player.speedLevel;
+}
+
+// そのスロットを今選べるか (もう最大なら選べない)
+function slotAvailable(id){
+  switch(id){
+    case 'speed':   return player.speedLevel < MAX_SPEED_LEVEL;
+    case 'missile': return !player.missile;
+    case 'double':  return player.weaponType !== 'double';
+    case 'laser':   return player.weaponType !== 'laser';
+    case 'option':  return player.optionsCount < 2;
+    case 'shield':  return player.shieldHP < 2;
   }
-  spawnFloatText(player.x, player.y-30, type.toUpperCase()+'!', '#ffe066');
+  return false;
+}
+
+// カプセルを取った: ゲージを1つ進める
+function onCapsule(){
+  player.gauge = (player.gauge + 1) % POWER_SLOTS.length;
+}
+
+// ゲージで選んでいる強化を決定する
+function activatePower(){
+  if(state !== 'playing' || player.gauge < 0) return;
+  const slot = POWER_SLOTS[player.gauge];
+  if(!slotAvailable(slot.id)){
+    spawnFloatText(player.x, player.y-30, 'MAX', '#9aa4c7');
+    return;
+  }
+  switch(slot.id){
+    case 'speed':   setSpeedLevel(player.speedLevel+1); break;
+    case 'missile': player.missile = true; break;
+    case 'double':  player.weaponType = 'double'; break;
+    case 'laser':   player.weaponType = 'laser'; break;
+    case 'option':  player.optionsCount++; break;
+    case 'shield':  player.shieldHP = 2; break;
+  }
+  player.gauge = -1;
+  spawnFloatText(player.x, player.y-30, slot.label+'!', '#ffe066');
+}
+
+// スピードを1段階下げる (上げすぎて操作しにくいとき用)
+function speedDown(){
+  if(state !== 'playing' || player.speedLevel <= 0) return;
+  setSpeedLevel(player.speedLevel-1);
+  spawnFloatText(player.x, player.y-30, 'SPEED DOWN', '#9cf');
+}
+
+// ボム: 敵弾をすべて消し、画面内の敵に大ダメージ。少しの間無敵。
+const BOMB_DAMAGE = 10, BOMB_BOSS_DAMAGE = 12;
+function useBomb(){
+  if(state !== 'playing' || player.bombs <= 0 || bombFlash > 0) return;
+  player.bombs--;
+  bombFlash = 0.7;
+  player.invuln = Math.max(player.invuln, 1.2);
+  enemyBullets = [];
+  for(const e of enemies){
+    if(e.ghost || e.hp <= 0) continue;
+    if(e.x > LOGICAL_W+20 || e.x < -40 || e.y < -40 || e.y > LOGICAL_H+40) continue;
+    e.hp -= e.kind==='boss' ? BOMB_BOSS_DAMAGE : BOMB_DAMAGE;
+    explode(e.x, e.y, '#fff3b0', 10);
+    if(e.hp <= 0) onEnemyKilled(e);
+    if(state !== 'playing') break; // ボスを倒してステージクリアになった
+  }
+  enemies = enemies.filter(e=>e.hp>0);
+  if(spawnQueue.length){ enemies.push(...spawnQueue); spawnQueue = []; }
+}
+
+// 敵を倒したときの共通処理 (弾で倒した / ボムで倒した)
+function onEnemyKilled(e){
+  score += e.score;
+  explode(e.x,e.y, e.kind==='boss' ? '#ff6b6b' : '#ffcf5c', e.kind==='boss'?60:18);
+  if(e.kind==='boss'){
+    bossActive = false;
+    enemyBullets = [];
+    for(let i=0;i<3;i++) spawnPowerup(e.x+rand(-30,30), e.y+rand(-30,30));
+    player.lives = Math.min(player.lives+1, 9);
+    player.bombs = Math.min(player.bombs+1, MAX_BOMBS);
+    if(stage >= STAGES.length-1){
+      state = 'gameclear';
+      saveHighScore();
+    } else {
+      state = 'stageclear';
+      stageClearTimer = 3.0;
+    }
+  } else {
+    if(e.kind==='splitter') spawnShards(e.x, e.y);
+    capsuleCounter++;
+    if(Math.random()<0.16 || capsuleCounter%8===0) spawnPowerup(e.x,e.y);
+  }
 }
 
 let floatTexts = [];
@@ -472,7 +612,8 @@ function spawnBoss(){
     score: 3000 + stage*1000,
     t:0, fireCd: cfg.fireCd, fireCdBase: cfg.fireCd, phaseIdx:0, stopped:false,
     color: cfg.color, coreColor: cfg.coreColor, name: cfg.name,
-    phases: cfg.phases, speedMul: cfg.speedMul, bulletSpeedMul: STAGES[stage].bulletSpeedMul
+    phases: cfg.phases, speedMul: cfg.speedMul, bulletSpeedMul: STAGES[stage].bulletSpeedMul,
+    img: cfg.img
   });
   bossActive = true;
   spawnFloatText(LOGICAL_W/2, 110, 'WARNING: '+cfg.name, '#ff5c7a');
@@ -525,6 +666,7 @@ function update(dt){
   if(state !== 'playing') return;
 
   stageElapsed += dt;
+  if(bombFlash > 0){ bombFlash -= dt; enemyBullets = []; } // ボム演出中は敵弾を消し続ける
   const cfg = STAGES[stage];
 
   // --- player steering ---
@@ -811,27 +953,7 @@ function update(dt){
         e.hp -= b.dmg;
         if(!b.pierce) b._dead = true;
         explode(b.x,b.y,'#8ecbff',5);
-        if(e.hp<=0){
-          score += e.score;
-          explode(e.x,e.y, e.kind==='boss' ? '#ff6b6b' : '#ffcf5c', e.kind==='boss'?60:18);
-          if(e.kind==='boss'){
-            bossActive = false;
-            enemyBullets = [];
-            for(let i=0;i<3;i++) spawnPowerup(e.x+rand(-30,30), e.y+rand(-30,30));
-            player.lives = Math.min(player.lives+1, 9);
-            if(stage >= STAGES.length-1){
-              state = 'gameclear';
-              saveHighScore();
-            } else {
-              state = 'stageclear';
-              stageClearTimer = 3.0;
-            }
-          } else {
-            if(e.kind==='splitter') spawnShards(e.x, e.y);
-            capsuleCounter++;
-            if(Math.random()<0.16 || capsuleCounter%8===0) spawnPowerup(e.x,e.y);
-          }
-        }
+        if(e.hp<=0) onEnemyKilled(e);
       }
     }
   }
@@ -860,12 +982,20 @@ function update(dt){
     if(rectsOverlap(p, {x:player.x,y:player.y,w:player.w+16,h:player.h+16})){
       p._dead = true;
       score += 50;
-      applyUpgrade();
+      onCapsule();
     }
   }
   powerups = powerups.filter(p=>!p._dead);
 
+  // 得点で残機アップ
+  while(score >= nextExtend){
+    nextExtend += EXTEND_EVERY;
+    player.lives = Math.min(player.lives+1, 9);
+    spawnFloatText(player.x, player.y-46, '1UP!', '#8effc1');
+  }
+
   function hitPlayer(){
+    if(player.invuln>0) return; // 同じフレームで複数回やられないように
     if(player.shieldHP>0){
       player.shieldHP--;
       player.invuln = 0.6;
@@ -877,7 +1007,17 @@ function update(dt){
     explode(player.x,player.y,'#ff8080',26);
     if(player.lives<=0){
       endGame();
+      return;
     }
+    // やられたら少し弱くなる (全部は失わない)。ボムは補充。
+    if(player.weaponType==='laser') player.weaponType='double';
+    else if(player.weaponType==='double') player.weaponType='normal';
+    if(player.optionsCount>0) player.optionsCount--;
+    setSpeedLevel(player.speedLevel-1);
+    player.shieldHP = 0;
+    player.gauge = -1;
+    player.bombs = Math.max(player.bombs, START_BOMBS);
+    spawnFloatText(player.x, player.y-30, 'POWER DOWN', '#ff9f9f');
   }
 }
 
@@ -1045,13 +1185,37 @@ function draw(){
         c.beginPath(); c.arc(-w/2-10,0,26,0,Math.PI*2); c.fill();
       };
     }
-    drawSprite(key, e.x, e.y, e.w, e.h, 0, fb);
+    if(e.kind==='boss' && e.img && images[e.img]) key = e.img;
+    let drawH = e.h;
+    const eimg = images[key];
+    if(eimg){
+      // 画像は縦横比を保ったまま、当たり判定の枠より少し大きめに描く(当たり判定は e.w/e.h のまま)
+      const vis = e.kind==='boss' ? 1.35 : 1.5;
+      const s = Math.min(e.w*vis/eimg.width, e.h*vis/eimg.height);
+      const dw = eimg.width*s, dh = eimg.height*s, rot = e.kind==='meteor' ? e.t*e.spin : 0;
+      drawH = dh;
+      ctx.save();
+      if(e.kind==='blinker'){
+        const a = e.phase==='in' ? e.pt/0.5 : e.phase==='out' ? 1-e.pt/0.4 : 1;
+        ctx.globalAlpha = clamp(a,0,1)*(e.ghost?0.5:1);
+      }
+      drawSprite(key, e.x, e.y, dw, dh, rot, fb);
+      // ダッシャーの突進予告: 同じ絵を加算合成で重ねて光らせる
+      if(e.kind==='dasher' && !e.charging && e.x <= e.stopX && Math.floor(e.t*14)%2===0){
+        ctx.globalCompositeOperation = 'lighter';
+        drawSprite(key, e.x, e.y, dw, dh, rot, fb);
+      }
+      ctx.restore();
+    } else {
+      drawSprite(key, e.x, e.y, e.w, e.h, 0, fb);
+    }
     if(e.kind==='boss'){
+      const top = e.y - Math.max(e.h, drawH)/2;
       ctx.textAlign='center'; ctx.fillStyle='#fff'; ctx.font='bold 14px sans-serif';
-      ctx.fillText(e.name, e.x, e.y-e.h/2-24);
+      ctx.fillText(e.name, e.x, top-24);
       ctx.textAlign='left';
-      ctx.fillStyle='rgba(0,0,0,0.5)'; ctx.fillRect(e.x-70,e.y-e.h/2-18,140,10);
-      ctx.fillStyle='#ff3b5c'; ctx.fillRect(e.x-70,e.y-e.h/2-18,140*(e.hp/e.maxHp),10);
+      ctx.fillStyle='rgba(0,0,0,0.5)'; ctx.fillRect(e.x-70,top-18,140,10);
+      ctx.fillStyle='#ff3b5c'; ctx.fillRect(e.x-70,top-18,140*(e.hp/e.maxHp),10);
     }
   }
 
@@ -1121,8 +1285,21 @@ function draw(){
   }
   ctx.globalAlpha=1;
 
+  if(bombFlash > 0){
+    // ボム: 画面が白く光り、自機から光の輪が広がる
+    const t = 1 - bombFlash/0.7;
+    ctx.save();
+    ctx.globalAlpha = clamp(bombFlash/0.7, 0, 1)*0.45;
+    ctx.fillStyle = '#fff6d0'; ctx.fillRect(0,0,LOGICAL_W,LOGICAL_H);
+    ctx.globalAlpha = clamp(bombFlash/0.7, 0, 1);
+    ctx.strokeStyle = '#ffe066'; ctx.lineWidth = 10;
+    ctx.beginPath(); ctx.arc(player.x, player.y, 40 + t*1000, 0, Math.PI*2); ctx.stroke();
+    ctx.restore();
+  }
+
   if(state==='playing' && input.down) drawJoystick();
   drawHUD();
+  if(state==='playing' || state==='paused') drawControls();
   if(state==='paused') drawPaused();
   if(state==='stageintro') drawStageIntro();
   if(state==='stageclear') drawStageClear();
@@ -1230,18 +1407,75 @@ function drawTitle(){
   ctx.font='14px sans-serif';
   ctx.fillStyle='#ccc';
   ctx.fillText('キーボード: ←→ で選んで Enter (1 / 2 キーでも開始)', LOGICAL_W/2, 360);
-  ctx.fillText('操作: 画面のどこでも指を置いてスライド(スティック操作) / 矢印キー / WASD', LOGICAL_W/2, 392);
-  ctx.fillText('カプセルを取って自機を強化しよう (SPEED→MISSILE→DOUBLE→LASER→OPTION→SHIELD)', LOGICAL_W/2, 414);
-  ctx.fillText('各ステージの最後には専用ボスが出現!', LOGICAL_W/2, 436);
+  ctx.fillText('移動: 画面のどこでも指を置いてスライド / 矢印キー / WASD   (ショットは自動)', LOGICAL_W/2, 392);
+  ctx.fillText('カプセルでゲージが進む → 下のゲージをタップ / Z キーで好きな強化を決定', LOGICAL_W/2, 414);
+  ctx.fillText('BOMB ボタン / X キー: 敵弾を全部消す   SPD− / C キー: 速度ダウン   II / P キー: 一時停止', LOGICAL_W/2, 436);
+  ctx.fillText('25,000点ごとに残機+1   やられると少しパワーダウン', LOGICAL_W/2, 458);
   ctx.textAlign='left';
 }
 
+// 画面上の操作ボタン: パワーアップゲージ / スピードダウン / ボム / 一時停止
+function drawControls(){
+  ctx.save();
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+
+  // パワーアップゲージ
+  const g = UI.gauge, sw = g.w / POWER_SLOTS.length;
+  for(let i=0;i<POWER_SLOTS.length;i++){
+    const slot = POWER_SLOTS[i], x = g.x + i*sw;
+    const active = i === player.gauge;
+    const avail = slotAvailable(slot.id);
+    ctx.fillStyle = active ? (avail ? '#ffd23f' : '#6b6f80') : 'rgba(20,30,70,0.7)';
+    ctx.fillRect(x+2, g.y, sw-4, g.h);
+    ctx.strokeStyle = active ? '#fff' : 'rgba(140,180,255,0.5)'; ctx.lineWidth = active ? 2 : 1;
+    ctx.strokeRect(x+2, g.y, sw-4, g.h);
+    ctx.fillStyle = active ? '#1a1300' : (avail ? '#cfe0ff' : '#5c6690');
+    ctx.font = 'bold 13px sans-serif';
+    ctx.fillText(slot.id==='speed' ? 'SPEED '+player.speedLevel : slot.label, x+sw/2, g.y+g.h/2+1);
+  }
+
+  // スピードダウン
+  const s = UI.spd, canDown = player.speedLevel > 0;
+  ctx.fillStyle = 'rgba(20,30,70,0.7)'; ctx.fillRect(s.x, s.y, s.w, s.h);
+  ctx.strokeStyle = canDown ? 'rgba(140,180,255,0.8)' : 'rgba(140,180,255,0.25)'; ctx.lineWidth = 1;
+  ctx.strokeRect(s.x, s.y, s.w, s.h);
+  ctx.fillStyle = canDown ? '#9cf' : '#5c6690'; ctx.font = 'bold 13px sans-serif';
+  ctx.fillText('SPD −', s.x+s.w/2, s.y+s.h/2+1);
+
+  // ボム
+  const b = UI.bomb, canBomb = player.bombs > 0;
+  ctx.globalAlpha = canBomb ? 0.85 : 0.35;
+  ctx.fillStyle = 'rgba(120,30,20,0.55)';
+  ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle = '#ffb347'; ctx.lineWidth = 3; ctx.stroke();
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 18px sans-serif';
+  ctx.fillText('BOMB', b.x, b.y-8);
+  ctx.fillStyle = '#ffe066'; ctx.font = 'bold 16px sans-serif';
+  ctx.fillText('×'+player.bombs, b.x, b.y+14);
+  ctx.globalAlpha = 1;
+
+  // 一時停止
+  const p = UI.pause;
+  ctx.fillStyle = 'rgba(20,30,70,0.6)';
+  ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle = 'rgba(140,180,255,0.7)'; ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.fillStyle = '#cfe0ff';
+  ctx.fillRect(p.x-7, p.y-8, 5, 16); ctx.fillRect(p.x+2, p.y-8, 5, 16);
+
+  ctx.restore();
+}
+
 function drawPaused(){
-  ctx.fillStyle='rgba(0,0,0,0.5)'; ctx.fillRect(0,0,LOGICAL_W,LOGICAL_H);
+  ctx.fillStyle='rgba(0,0,0,0.6)'; ctx.fillRect(0,0,LOGICAL_W,LOGICAL_H);
   ctx.textAlign='center'; ctx.fillStyle='#fff'; ctx.font='bold 36px sans-serif';
-  ctx.fillText('PAUSED', LOGICAL_W/2, LOGICAL_H/2);
-  ctx.font='16px sans-serif';
-  ctx.fillText('P キーで再開', LOGICAL_W/2, LOGICAL_H/2+34);
+  ctx.fillText('PAUSED', LOGICAL_W/2, LOGICAL_H/2-20);
+  ctx.font='16px sans-serif'; ctx.fillStyle='#ccc';
+  ctx.fillText('画面をタップ / P キーで再開', LOGICAL_W/2, LOGICAL_H/2+18);
+  const r = UI.pTitle;
+  ctx.fillStyle='rgba(255,255,255,0.08)'; ctx.fillRect(r.x, r.y, r.w, r.h);
+  ctx.strokeStyle='#ff9f9f'; ctx.lineWidth=1.5; ctx.strokeRect(r.x, r.y, r.w, r.h);
+  ctx.fillStyle='#ffcfcf'; ctx.font='bold 16px sans-serif';
+  ctx.fillText('タイトルへ戻る (T)', LOGICAL_W/2, r.y+r.h/2+6);
   ctx.textAlign='left';
 }
 
